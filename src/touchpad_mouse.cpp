@@ -11,6 +11,7 @@
 // Enabled with touchpad_mouse (1: shared with the gamepad, 2: mouse only) and a
 // USB reconnect so the mouse collection is enumerated.
 
+#include "port/port.h"
 #include "touchpad_mouse.h"
 
 #include <cmath>
@@ -20,7 +21,6 @@
 #include "tusb.h"
 #include "usb.h"
 #include "utils.h"
-#include "port/port.h"
 
 #ifdef ENABLE_WAKE_HID
 

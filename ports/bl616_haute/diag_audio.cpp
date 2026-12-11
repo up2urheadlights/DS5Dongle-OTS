@@ -681,9 +681,8 @@ extern const char w_l2cap_send[] __asm__("l2cap_send");                     // B
 extern const char w_hci_send_acl[] __asm__("hci_send_acl_packet_buffer");
 extern const char w_cosf[] __asm__("cosf");                                 // libm (copied members)
 extern const char w_floorf[] __asm__("floorf");
-extern const char w_haptics_out[] __asm__("__wrap__ZN13WDL_Resampler11ResampleOutEPfiii");
+extern const char w_haptics_out[] __asm__("_Z24haptics_resample_processR16HapticsResamplerPKfiPfi"); // src/haptics_resample.cpp
 extern const char w_audio_loop[] __asm__("_Z10audio_loopv");                // src/audio.cpp
-int bl616_haptics_decimator_state(void);                                    // haptics_decimate_bl616.cpp
 }
 
 namespace {
@@ -727,7 +726,7 @@ void print_placement_lines(uint32_t now_ms) {
     diag_logf_mon("[w-ram] t=%lu variant W, RAM expected for all: trap handler %s, vTaskSwitchContext %s,"
                   " xQueueReceive %s, interrupt_entry %s, dcd_int_handler %s, tud_task_ext %s, tu_fifo read %s,"
                   " memcpy %s, memset %s, btble_ke_malloc %s, btble_ke_msg_send %s, l2cap_send %s,"
-                  " hci_send_acl_packet_buffer %s, cosf %s, floorf %s, haptics decimator %s, audio_loop %s"
+                  " hci_send_acl_packet_buffer %s, cosf %s, floorf %s, haptics resampler %s, audio_loop %s"
                   " | RAM code section %lu B\r\n",
                   (unsigned long) now_ms, where(w_trap_handler), where(w_switch_context), where(w_queue_receive),
                   where(w_interrupt_entry), where(w_dcd_int_handler), where(w_tud_task_ext), where(w_fifo_read),
@@ -765,10 +764,6 @@ void print_placement_lines(uint32_t now_ms) {
 // "main other" is where spare time shows up: the main loop polls, so it uses
 // whatever is left. Slack is read from main_passes (thousands a second when it
 // has time to spare, a few hundred when it does not) and from gap_max_us.
-//
-// hap_dec: what the haptics wrapper last did (haptics_decimate_bl616.cpp):
-// 1 = the whole-number decimator answered, 2 = it passed the call on to WDL,
-// 0 = not called yet.
 //
 // What measuring costs: "sampler" is the timer 0 handler (1003 runs a second),
 // its cycles are inside whichever task it interrupted; "sched" above includes
@@ -840,7 +835,7 @@ void print_w_line(uint32_t now_ms, uint32_t el_us, const Stats &s, uint64_t cyc_
     diag_logf_mon("[w] t=%lu ms=%lu need=%lu enc=%lu drop=%lu opus_lost=%lu hap_drop=%lu rep39=%lu usb_over_B=%lu"
                   " | kcyc/block main: usb_read=%lu hap_pcm=%lu bt_audio=%lu bt_other=%lu other=%lu"
                   " | wrk: resample=%lu encode=%lu other=%lu | btc=%lu rest=%lu sched=%lu | sum=%lu budget=%lu"
-                  " | main_passes=%lu gap_max_us=%lu wrk_waits=%lu wait_timeouts=%lu | mhz=%lu hap_dec=%d"
+                  " | main_passes=%lu gap_max_us=%lu wrk_waits=%lu wait_timeouts=%lu | mhz=%lu"
                   " | measuring: sampler=%lu kcyc/block in %lu runs\r\n",
                   (unsigned long) now_ms, (unsigned long) ((el_us + 500u) / 1000u), (unsigned long) need,
                   (unsigned long) (n.enc_n - l.enc_n), (unsigned long) drop,
@@ -854,7 +849,7 @@ void print_w_line(uint32_t now_ms, uint32_t el_us, const Stats &s, uint64_t cyc_
                   (unsigned long) (n.passes - l.passes), (unsigned long) gap_max,
                   (unsigned long) (n.handoff_waits - l.handoff_waits),
                   (unsigned long) ((n.handoff_timeouts - l.handoff_timeouts) + (n.idle_timeouts - l.idle_timeouts)),
-                  (unsigned long) (elapsed / el_us), bl616_haptics_decimator_state(),
+                  (unsigned long) (elapsed / el_us),
                   per_block(static_cast<uint32_t>(n.sampler_cyc - l.sampler_cyc)),
                   (unsigned long) (n.sampler_runs - l.sampler_runs));
 }

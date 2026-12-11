@@ -34,26 +34,17 @@ class HoldTests(unittest.TestCase):
             # Compile the real state machine, substituting only platform headers.
             for name in ('button_shortcut.cpp', 'button_shortcut.h', 'usb_descriptors.h'):
                 shutil.copyfile(ROOT / 'src' / name, tmp / name)
-            (tmp / 'pico').mkdir()
             (tmp / 'port').mkdir()
             for name in ('bt.h', 'button_utils.h', 'config.h', 'utils.h', 'usb.h',
-                         'tusb.h', 'wake.h', 'pico/time.h', 'port/port.h'):
+                         'tusb.h', 'wake.h', 'port/port.h'):
                 (tmp / name).write_text('#include "platform.h"\n')
             (tmp / 'platform.h').write_text('''#pragma once
 #include <cstdint>
 #include <cstring>
 #include "button_shortcut.h"
 #include "usb_descriptors.h"
-using absolute_time_t = uint64_t;
-constexpr absolute_time_t nil_time = 0;
-inline uint64_t now = 0;
-inline auto make_timeout_time_ms(uint32_t ms) { return now + ms; }
-inline bool time_reached(absolute_time_t t) { return now >= t; }
-inline bool is_nil_time(absolute_time_t t) { return t == nil_time; }
-namespace port {
-inline uint64_t now_us() { return now * 1000u; }
-inline uint32_t now_ms() { return (uint32_t) now; }
-}
+inline uint64_t now = 0; // milliseconds
+namespace port { inline uint64_t now_us() { return now * 1000; } }
 constexpr uint8_t Disable = 27, DPadNorthWest = 7;
 struct USBGetStateData {
     uint32_t buttons = 0;

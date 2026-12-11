@@ -16,15 +16,10 @@ struct Config { bool enable_wake = true; };
 inline Config config;
 inline Config& get_config() { return config; }
 
-struct critical_section_t {};
-inline void critical_section_init(critical_section_t*) {}
-inline void critical_section_enter_blocking(critical_section_t*) {}
-inline void critical_section_exit(critical_section_t*) {}
-inline uint64_t now = 1000;
-inline uint64_t time_us_64() { return now; }
+inline uint64_t now = 1000; // microseconds
 namespace port {
 struct CriticalSection { void init() {} void enter() {} void exit() {} };
-inline uint64_t now_us() { return now; }
+inline uint64_t now_us() { return ::now; }
 }
 
 inline bool bt_connected = false, suspended = false, dock_sleep = false;
@@ -63,13 +58,13 @@ class WakeTests(unittest.TestCase):
             for name in ("wake.cpp", "wake.h", "usb.h"):
                 shutil.copyfile(ROOT / "src" / name, tmp / name)
             for name in ("bt.h", "button_shortcut.h", "config.h", "device/dcd.h",
-                         "pico/sync.h", "pico/time.h", "port/port.h", "touchpad_mouse.h", "tusb.h"):
+                         "port/port.h", "touchpad_mouse.h", "tusb.h"):
                 path = tmp / name
                 path.parent.mkdir(exist_ok=True)
                 path.write_text('#include "platform.h"\n')
-            # usb.h only needs the platform macros from here; none apply on the host.
-            (tmp / "port" / "port_platform.h").write_text('#pragma once\n')
             (tmp / "platform.h").write_text(PLATFORM)
+            # usb.h only reads the platform macros; the host build is neither target.
+            (tmp / "port" / "port_platform.h").write_text("#pragma once\n")
             exe = tmp / "test.exe"
             subprocess.run([
                 "g++", "-std=c++17", "-DENABLE_WAKE_HID", "-I", str(tmp),

@@ -93,6 +93,8 @@ void pico_cmd_set(uint8_t report_id, uint8_t const *buffer, uint16_t bufsize) {
     }
 
 #if ENABLE_REBOOT_BOOTSEL
+    // A port without a software route into its download boot (ESP32-S31,
+    // BL616: port::has_bootloader_reboot() is false) ignores the command.
     if (report_id == 0xf6 && buffer[0] == PICO_CMD_REBOOT_BOOTSEL) {
         printf("[CMD] Reboot to BOOTSEL\n");
         if (port::has_bootloader_reboot()) {

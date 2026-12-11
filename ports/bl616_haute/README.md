@@ -65,14 +65,16 @@ Flash). The debug build presents the same device plus the log report.
   and `memmove` (`src/ram_mem.c` under `--wrap`). RAM code is 156 KB in all;
   the heap at link time 117 KB. The debug build keeps its log ring at 8 KB and
   its other large buffers in the 32 KB of "wifi" RAM to leave the heap room.
-- **Haptics without double arithmetic.** The shared `audio_loop()` takes the
+- **Haptics without double arithmetic.** The shared `audio_loop()` took the
   haptics channels from 48 kHz to 3 kHz with `WDL_Resampler`, whose position
   and interpolation are in double precision: library calls on this core's
   single-precision FPU, for every 1 ms packet. At a ratio of exactly 16 with
-  linear interpolation every output is an input sample, so a link-time wrapper
-  (`src/port/bl616/haptics_decimate_bl616.cpp`) does the same bookkeeping in
-  whole numbers (`tests/test_haptics_decimate.py`: the same samples as WDL,
-  bit for bit) and passes any other configuration on to WDL.
+  linear interpolation every output is an input sample. Variant W answered
+  WDL's two calls through a link-time wrapper
+  (`src/port/bl616/haptics_decimate_bl616.cpp`); every target now uses the
+  shared whole-number resampler instead (`src/haptics_resample.cpp`, in RAM
+  through `PORT_FAST_FUNC`; `tests/test_haptics_resample.py`: the same
+  samples as WDL, bit for bit), and the wrapper is no longer built.
 - **An empty isochronous IN packet is completed by the driver.** TinyUSB's
   audio driver arms a zero-length transfer on the mic endpoint when the stream
   opens and moves on to samples only once it completes. Sent with the

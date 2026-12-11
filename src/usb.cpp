@@ -37,7 +37,7 @@ static void reconnect_usb(bool keyboard_only, bool sleep_mode) {
     // Reconnect from the main loop instead of sleeping here. This runs from the
     // Bluetooth event handler (the 0x20 feature reply), and blocking there
     // stalled the BT pump long enough to overflow the HCI receive ring --
-    // ~50 inbound packets dropped on every connect.
+    // ~50 inbound packets dropped on every connect (at the old 150 ms gap).
     usb_reconnect_at_ms = port::now_ms() + 300;
     if (usb_reconnect_at_ms == 0) usb_reconnect_at_ms = 1;
 #else

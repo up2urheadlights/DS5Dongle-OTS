@@ -15,13 +15,7 @@ PLATFORM = '''#pragma once
 #include <cstdint>
 #include <cstring>
 #include "touchpad_mouse.h"
-using absolute_time_t = uint64_t;
-constexpr absolute_time_t nil_time = 0;
 inline uint64_t now_us = 0;
-inline absolute_time_t get_absolute_time() { return now_us; }
-inline uint32_t to_ms_since_boot(absolute_time_t t) { return (uint32_t) (t / 1000); }
-inline absolute_time_t make_timeout_time_ms(uint32_t ms) { return now_us + ms * 1000ull; }
-inline bool time_reached(absolute_time_t t) { return now_us >= t; }
 namespace port {
 inline uint64_t now_us() { return ::now_us; }
 inline uint32_t now_ms() { return (uint32_t) (::now_us / 1000); }
@@ -86,9 +80,8 @@ class TouchpadMouseTests(unittest.TestCase):
             # Compile the real gesture logic, substituting only platform headers.
             for name in ('touchpad_mouse.cpp', 'touchpad_mouse.h'):
                 shutil.copyfile(ROOT / 'src' / name, tmp / name)
-            (tmp / 'pico').mkdir()
             (tmp / 'port').mkdir()
-            for name in ('config.h', 'tusb.h', 'usb.h', 'utils.h', 'pico/time.h', 'port/port.h'):
+            for name in ('config.h', 'tusb.h', 'usb.h', 'utils.h', 'port/port.h'):
                 (tmp / name).write_text('#include "platform.h"\n')
             (tmp / 'platform.h').write_text(PLATFORM)
             shutil.copyfile(ROOT / 'tests/touchpad_mouse_test.cpp', tmp / 'test.cpp')

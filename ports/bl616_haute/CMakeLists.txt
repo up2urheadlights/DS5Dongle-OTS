@@ -49,6 +49,7 @@ set(FW_SOURCES
     "${SRC_DIR}/usb.cpp"
     "${SRC_DIR}/audio.cpp"
     "${SRC_DIR}/speaker_resample.cpp"
+    "${SRC_DIR}/haptics_resample.cpp"
     "${SRC_DIR}/elastic.cpp"
     "${SRC_DIR}/bt.cpp"
     "${SRC_DIR}/button_functions.cpp"
@@ -67,7 +68,6 @@ set(FW_SOURCES
     "${SRC_DIR}/port/bl616/usb_hid_bl616.cpp"
     "${SRC_DIR}/port/bl616/dcd_bl616.c"
     "${SRC_DIR}/port/bl616/audio_pump_bl616.cpp"
-    "${SRC_DIR}/port/bl616/haptics_decimate_bl616.cpp"
     "${SRC_DIR}/ram_mem.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/entry_bl616.cpp"
 )
@@ -317,7 +317,6 @@ set(_ram_app
     "bt_transport_bl616.cpp.obj"
     "port_bl616.cpp.obj bl616_.*|_ZN4port15watchdog_updateEv|_ZN4port19boot_button_pressedEv|_ZN4port7led_setEb|_ZN4port10gpio_writeEmb|_ZN4port9gpio_readEm|_ZN4port12_GLOBAL__N_18gpio_devEv|_ZN4port12_GLOBAL__N_112worker_thunkEPv"
     "usb_hid_bl616.cpp.obj __wrap_tud_hid_n_.*"
-    "haptics_decimate_bl616.cpp.obj"
     # TinyUSB's HID class driver, the second hid_device.c.obj (BTstack's
     # unused classic one is the first): the input report's way to the host.
     "hid_device.c.obj#2 tud_hid_n_report|tud_hid_n_ready|tud_hid_n_keyboard_report|hidd_xfer_cb"
@@ -501,12 +500,6 @@ sdk_add_link_options(-Wl,--wrap=tud_descriptor_configuration_cb
 sdk_add_link_options(-Wl,--wrap=_Z10audio_loopv)
 # Variant W: see ram_mem.c above.
 sdk_add_link_options(-Wl,--wrap=memcpy -Wl,--wrap=memset -Wl,--wrap=memmove)
-# Variant W: the haptics path's 48 kHz -> 3 kHz step without double arithmetic
-# (src/port/bl616/haptics_decimate_bl616.cpp): audio.cpp's two calls into
-# WDL_Resampler, ResamplePrepare(int, int, float**) and
-# ResampleOut(float*, int, int, int).
-sdk_add_link_options(-Wl,--wrap=_ZN13WDL_Resampler15ResamplePrepareEiiPPf
-                     -Wl,--wrap=_ZN13WDL_Resampler11ResampleOutEPfiii)
 
 target_compile_options(app PRIVATE
     -Wno-undef
