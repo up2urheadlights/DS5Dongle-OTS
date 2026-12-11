@@ -1,0 +1,34 @@
+DS5Dongle flasher - third-party material and sources
+
+The flasher is part of this repository and is under its MIT license. It
+contains no code from esptool (GPL-2.0-or-later), and none was read to write
+it.
+
+Data included
+-------------
+src/bl616/isp_protocol.cpp holds the 84 bytes of flash_para.bin from the
+Bouffalo Lab SDK (bl_mcu_sdk,
+tools/bflb_tools/bouffalo_flash_cube/chips/bl616/efuse_bootheader/flash_para.bin),
+Copyright Bouffalo Lab, licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). It is the flash configuration the
+BL616 boot ROM is given for the adapter's GD25Q32.
+
+Facts used (no code included)
+-----------------------------
+BL616 back end (src/bl616/): the ISP command set, framing and boot-info layout
+as Bouffalo's bflb-mcu-tool uses them, checked against a BLFlashCommand log of
+the adapter (2026-11-17).
+
+ESP32-S31 back end (src/esp32s31/); each source file names the source of
+each fact:
+  [DOC] Espressif, "Serial Protocol", esptool documentation, ESP32-S31
+        edition (docs.espressif.com/projects/esptool/en/latest/esp32s31/
+        advanced-topics/serial-protocol.html).
+  [ESF] Espressif esp-serial-flasher (Apache-2.0),
+        github.com/espressif/esp-serial-flasher: protocol.h, esp_targets.c,
+        esp_loader.c, protocol_serial.c, port/linux_port.c, README.
+  [IDF] ESP-IDF at 08e0d30a (Apache-2.0): esp_app_format.h,
+        esp_rom/esp32s31/esp_rom_caps.h, esp_flash_partitions.h,
+        partition_table/Kconfig.projbuild, bootloader_esp32s31.c,
+        esptool_py/Kconfig.projbuild.
+  WCH CH343SER.INF and driver listings: the CH343P's USB id 1A86:55D3.
