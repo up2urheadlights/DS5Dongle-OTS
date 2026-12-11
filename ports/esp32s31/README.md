@@ -120,9 +120,69 @@ idf.py --preview -C ports/esp32s31 build
 
 `--preview` is required: esp32s31 is still a preview target in ESP-IDF.
 
+Needs ESP-IDF **master** (verified against v6.2.0, commit 08e0d30a) — esp32s31
+is not in a tagged release. Note that `install.sh` pulls openocd, which needs a
+system `libusb-1.0`; openocd is only for JTAG debugging and the build works
+without it.
+
 CI publishes `ds5-bridge-esp32s31-alef-merged.bin`: the bootloader, partition
 table and app in one image, flashed at offset 0 over the `UART` port. It is
-named for the Alef, and the same image runs on the CoreBoard-1:
+named for the Alef, and the same image runs on the CoreBoard-1.
+
+### Flashing with the Windows flasher
+
+CI also publishes `ds5-bridge-alef-flasher-<sha>.exe`: that image embedded in a
+guided Windows console program (`tools/flasher/`, the same program as the
+Haute adapter's `ds5-bridge-haute-flasher`, with an ESP32-S31 back end). Plug
+the Alef's `UART` port (only that one) into the PC and double-click the EXE.
+It:
+
+- finds the CH343P's COM port by its USB id `VID_1A86&PID_55D3` (`--port COMn`
+  overrides it; if Windows shows no COM port for the board, install WCH's
+  CH343 driver);
+- resets the S31 into its serial download boot through the auto-download
+  circuit (DTR/RTS; no button), syncs at 115200 baud and identifies the chip
+  with `GET_SECURITY_INFO`: anything but an ESP32-S31, or a chip with secure
+  boot, flash encryption or secure download mode, is refused;
+- talks to the boot ROM only, as the command below does with `--no-stub`, at
+  460800 baud with the same flash settings (DIO, 80 MHz, 16 MB): the image's
+  bootloader header already carries them, and an image whose header says
+  anything else is refused rather than patched;
+- saves a backup next to the EXE before writing, and checks it (each 64 KB
+  piece against the ROM's own MD5 of it, and the saved files against their
+  SHA-256 once on disk): everything the write replaces (`0x0` to the end of
+  the image, about 1.1 MB, including `nvs` and `phy_init`) and the `config`
+  (settings) and `btstack` (pairings) partitions at `0x410000`-`0x415000`.
+  Not the whole 16 MB: the ROM reads 64 bytes per command, roughly 15-30 KB/s
+  at 460800 baud, so a full copy would take 9-18 minutes; the two ranges take
+  about a minute (these speeds are estimates, not measurements);
+- erases and writes only `0x0` to the image's end rounded up to 4 KB, and
+  refuses any image that would reach the settings and pairings at
+  `0x410000`;
+- checks every region by the ROM's MD5 (`SPI_FLASH_MD5`), so it needs no
+  slow read of the whole image; a region that disagrees is read back to find
+  the first wrong byte, and a ROM that refuses MD5 is checked by reading
+  back instead. The settings and pairings are checked against the backup;
+- resets the board into the new firmware.
+
+Dragging a backup `.bin` onto the EXE (or menu option 2) writes the backup
+back, with the same checks. The protocol layer never sends a register write
+(so no eFuse), RAM code, an encrypted write or a stub-only command.
+`--self-test` runs the whole flow against a simulated ESP32-S31 boot ROM
+without opening a port. Every session is logged to
+`ds5-alef-flasher-<time>.log` next to the EXE.
+
+Build it with `tools\flasher\build.ps1 -Board alef` (Visual Studio 2022 or
+later with C++): it embeds `ports\esp32s31\build\ds5-bridge-esp32s31-alef-merged.bin`
+(from `idf.py merge-bin` as in CI), runs the unit tests and the self-test,
+and writes `ports\esp32s31\build\ds5-bridge-alef-flasher.exe`.
+
+The flasher has passed its tests against the simulated ROM only; it has not
+yet been run against a real Alef.
+
+### Flashing by hand
+
+With esptool, on any OS:
 
 ```sh
 esptool --chip esp32s31 -b 460800 --no-stub write-flash --flash-mode dio \
@@ -131,11 +191,6 @@ esptool --chip esp32s31 -b 460800 --no-stub write-flash --flash-mode dio \
 
 Every Alef test in this README was flashed with this command, `--no-stub`
 included.
-
-Needs ESP-IDF **master** (verified against v6.2.0, commit 08e0d30a) — esp32s31
-is not in a tagged release. Note that `install.sh` pulls openocd, which needs a
-system `libusb-1.0`; openocd is only for JTAG debugging and the build works
-without it.
 
 ## BOOT button
 

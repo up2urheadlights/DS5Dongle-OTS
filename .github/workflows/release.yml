@@ -16,12 +16,17 @@ permissions:
 
 jobs:
   build:
-    name: Build and upload release UF2
+    name: Build and upload release firmware
     uses: ./.github/workflows/build-firmware.yml
     with:
       ref: ${{ github.event.release.tag_name || inputs.tag }}
       version: ${{ github.event.release.tag_name || inputs.tag }}
       asset_suffix: -${{ github.event.release.tag_name || inputs.tag }}
       upload_tag: ${{ github.event.release.tag_name || inputs.tag }}
-      picow: true
-      waveshare: true
+      # DS5Dongle-OTS releases only its two boards: the ESP32-S31 Alef and the
+      # BL616 Haute42 Adapter 4DS (each image plus its flasher EXE). No RP2350.
+      rp2350: false
+      picow: false
+      waveshare: false
+      esp32s31: true
+      bl616_haute: true
