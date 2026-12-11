@@ -150,13 +150,17 @@ gaps `0xFF`. Write it at `0x0` in one session.
 ## Flash
 
 CI publishes `ds5-bridge-haute-flasher-<sha>.exe`: the production image
-embedded in a guided Windows console program (`flasher/`). Double-click it; it
+embedded in a guided Windows console program (`tools/flasher/`, the same
+program as the Alef's `ds5-bridge-alef-flasher`, with this board's back end),
+and the raw image `ds5-bridge-haute-merged-<sha>.bin`. Double-click the EXE; it
 asks for the adapter in boot mode (unplug, hold the button, plug in), finds the
 ROM's serial port by its USB id `VID_349B&PID_6160`, saves a full 4 MB backup
 next to the EXE (read twice and compared), erases and writes only from `0x0` to
 the image's end rounded up to 4 KB, then reads the whole flash back and checks
-every region, the untouched rest against the backup. Dragging a backup `.bin`
-onto it (or menu option 2) writes the backup back with the same check. It never
+every region, the untouched rest against the backup. The backup is saved,
+read back from disk and checked against its SHA-256 (written next to it as a
+`.sha256` file) before anything is erased. Dragging a backup `.bin` onto it (or
+menu option 2) writes the backup back with the same check. It never
 sends an eFuse, chip-erase, reset or clock command (the protocol layer refuses
 them), and it refuses an image that would erase into the bond store at
 `0x378000`. `--self-test` runs every step against a simulated ROM without
@@ -165,9 +169,13 @@ opening a port.
 The flasher speaks the BL616 boot ROM's UART ISP protocol itself, from
 Bouffalo's MIT-licensed `bflb-mcu-tool` (framing, command ids, the handshake and
 the flash set-up) and the logs of `BLFlashCommand` on this adapter, so it ships
-no Bouffalo binary. Build it with `flasher/build.ps1` (Visual Studio 2022 or
-later with C++); it embeds `build\ds5-bridge-haute-merged.bin` and runs the unit
-tests and the self-test.
+no Bouffalo binary. Build it with `tools\flasher\build.ps1 -Board haute` (Visual
+Studio 2022 or later with C++); it embeds `build\ds5-bridge-haute-merged.bin`,
+runs the unit tests (both boards' back ends and the shared front end) and the
+self-test, and writes `build\ds5-bridge-haute-flasher.exe`. Every session is
+logged to `ds5-haute-flasher-<time>.log` next to the EXE.
+
+If the flasher cannot be used, flash by hand.
 
 By hand: hold the button while plugging the adapter in (ROM USB bootloader, a
 serial port `VID_349B&PID_6160`), then write the merged image at `0x0` with

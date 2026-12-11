@@ -20,12 +20,14 @@ This fork doesn't publish RP2350 firmware.
 | Haute42 Adapter 4DS (BL616) | Pairing, speaker and microphone tested on hardware; single core, little headroom while audio streams | [ports/bl616_haute](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/ports/bl616_haute/README.md) |
 
 Firmware for each board is attached to the [Releases](https://github.com/up2urheadlights/DS5Dongle-OTS/releases).
+Each release also has a Windows flasher EXE for each board, with the image built
+in: [Alef](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/ports/esp32s31/README.md#flashing-with-the-windows-flasher),
+[Haute42 Adapter 4DS](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/ports/bl616_haute/README.md#flash).
 
 ## How this fork relates to DS5Dongle
 
 - Board-specific code sits behind a platform layer, so DS5Dongle's own code
-  stays as close to upstream as possible. The RP2350 build still compiles here,
-  as a check on the shared code.
+  stays as close to upstream as possible.
 - `master` is an exact copy of awalol's `master`. `ots`, the default branch, is
   where the ports live, and awalol's `master` is merged into it regularly.
 - Fixes that aren't specific to a board are offered back to DS5Dongle as pull
