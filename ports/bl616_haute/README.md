@@ -70,11 +70,10 @@ Flash). The debug build presents the same device plus the log report.
   and interpolation are in double precision: library calls on this core's
   single-precision FPU, for every 1 ms packet. At a ratio of exactly 16 with
   linear interpolation every output is an input sample. Variant W answered
-  WDL's two calls through a link-time wrapper
-  (`src/port/bl616/haptics_decimate_bl616.cpp`); every target now uses the
+  WDL's two calls through a link-time wrapper; every target now uses the
   shared whole-number resampler instead (`src/haptics_resample.cpp`, in RAM
   through `PORT_FAST_FUNC`; `tests/test_haptics_resample.py`: the same
-  samples as WDL, bit for bit), and the wrapper is no longer built.
+  samples as WDL, bit for bit), and the wrapper has been removed.
 - **An empty isochronous IN packet is completed by the driver.** TinyUSB's
   audio driver arms a zero-length transfer on the mic endpoint when the stream
   opens and moves on to samples only once it completes. Sent with the
