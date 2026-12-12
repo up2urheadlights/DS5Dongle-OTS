@@ -1,0 +1,373 @@
+name: Build firmware (reusable)
+
+# Reusable build used by build.yml and release.yml.
+# This branch (release/v0.6.0-hotfix-ots) builds only the two OTS boards: the
+# ESP32-S31 Alef and the BL616 Haute42 Adapter 4DS, each as a merged image plus
+# its flasher EXE. There is no RP2350 job: the top-level Pico build still
+# compiles, but nothing for the Pico is built or published here. When
+# `upload_tag` is set, the images and flasher EXEs are attached to that GitHub
+# Release.
+
+on:
+  workflow_call:
+    inputs:
+      repo:
+        description: owner/name to build. Empty = this repository.
+        required: false
+        type: string
+        default: ""
+      ref:
+        description: Git ref (branch, tag or SHA) to build
+        required: false
+        type: string
+        default: ""
+      version:
+        description: Firmware version string (-DVERSION). Empty = CMake default ("dev")
+        required: false
+        type: string
+        default: ""
+      asset_suffix:
+        description: Suffix added before the extension on artifacts/release assets. Empty CI builds use -short-sha.
+        required: false
+        type: string
+        default: ""
+      upload_tag:
+        description: If set, uploads the built images and EXEs to this release tag
+        required: false
+        type: string
+        default: ""
+      esp32s31:
+        description: Build the ESP32-S31 merged flash image and the Alef flasher EXE
+        required: false
+        type: boolean
+        default: true
+      bl616_haute:
+        description: Build the BL616 (Haute Adapter 4DS) firmware and its flasher EXE
+        required: false
+        type: boolean
+        default: true
+
+env:
+  # TinyUSB for the BL616 build: the tree its controller driver
+  # (src/port/bl616/dcd_bl616.c) was written and tested against.
+  TINYUSB_REF: 98741b55959564746998d0453c32d87064629d7c
+  # esp32s31 is a preview target: it exists only on ESP-IDF master, which has no
+  # tagged release and no versioned container image. Pinned by commit so the
+  # build does not change when master does.
+  IDF_REF: 08e0d30a74ad0bfd5a34933142b80f45619ee410
+  # BL616: Bouffalo's SDK (2.3.24) and its Windows T-Head toolchain
+  # (Xuantie-900 GCC 10.2.0, V2.6.1 B-20220906), pinned by commit like the refs
+  # above.
+  BL_SDK_REF: d9306a4a221db414131337ec95113e3adaf7072b
+  BL_TOOLCHAIN_REF: 072fc29d765774d66366c57a4d962e90c366ef1b
+
+jobs:
+  esp32s31:
+    name: Build ESP32-S31 firmware
+    if: inputs.esp32s31
+    runs-on: ubuntu-latest
+    env:
+      IDF_PATH: ${{ github.workspace }}/esp-idf
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo == '' && github.repository || inputs.repo }}
+          ref: ${{ inputs.ref }}
+          submodules: recursive
+
+      - name: Resolve firmware metadata
+        id: firmware-meta
+        shell: bash
+        env:
+          IN_VER: ${{ inputs.version }}
+          IN_ASSET_SUFFIX: ${{ inputs.asset_suffix }}
+          IN_UPLOAD_TAG: ${{ inputs.upload_tag }}
+        run: |
+          v="$IN_VER"
+          # A full 40-char commit SHA (build.yml passes github.sha) is
+          # shortened to 7 chars.
+          if printf '%s' "$v" | grep -qE '^[0-9a-f]{40}$'; then
+            v="${v:0:7}"
+          fi
+          echo "FW_VER=$v" >> "$GITHUB_ENV"
+
+          asset_suffix="$IN_ASSET_SUFFIX"
+          if [ -z "$asset_suffix" ] && [ -z "$IN_UPLOAD_TAG" ]; then
+            asset_suffix="-$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "asset_suffix=$asset_suffix" >> "$GITHUB_OUTPUT"
+
+      - name: Cache ESP-IDF and tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/esp-idf
+            ~/.espressif
+          key: ${{ runner.os }}-idf-${{ env.IDF_REF }}-esp32s31
+
+      - name: Install ESP-IDF at the pinned ref
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git wget flex bison gperf python3 python3-pip \
+            python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util
+
+          # Fetch just the pinned commit rather than the full history.
+          if [ ! -d "$IDF_PATH/.git" ]; then
+            git init "$IDF_PATH"
+            git -C "$IDF_PATH" remote add origin https://github.com/espressif/esp-idf.git
+            git -C "$IDF_PATH" fetch --depth 1 origin "$IDF_REF"
+            git -C "$IDF_PATH" checkout --detach FETCH_HEAD
+            git -C "$IDF_PATH" submodule update --init --depth 1 --recursive
+          fi
+          "$IDF_PATH/install.sh" esp32s31
+
+      - name: Build ESP32-S31 firmware
+        shell: bash
+        env:
+          ASSET_SUFFIX: ${{ steps.firmware-meta.outputs.asset_suffix }}
+        run: |
+          . "$IDF_PATH/export.sh"
+
+          VERSION_ARG=()
+          [ -n "${FW_VER:-}" ] && VERSION_ARG=(-DVERSION="$FW_VER")
+
+          # --preview is required: esp32s31 is not a released target.
+          # The target itself comes from ports/esp32s31/sdkconfig.defaults.
+          idf.py --preview -C ports/esp32s31 "${VERSION_ARG[@]}" build
+
+          # Single image at offset 0, so flashing needs no per-file offsets. Named
+          # for the target board, the Alef.
+          idf.py --preview -C ports/esp32s31 merge-bin \
+            -o ds5-bridge-esp32s31-alef-merged.bin
+
+          mkdir -p artifacts
+          cp ports/esp32s31/build/ds5-bridge-esp32s31-alef-merged.bin \
+             "artifacts/ds5-bridge-esp32s31-alef-merged${ASSET_SUFFIX}.bin"
+
+      - name: Upload ESP32-S31 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ds5-bridge-esp32s31-alef-merged${{ steps.firmware-meta.outputs.asset_suffix }}
+          path: artifacts/ds5-bridge-esp32s31-alef-merged${{ steps.firmware-meta.outputs.asset_suffix }}.bin
+          archive: false
+          if-no-files-found: error
+
+  alef_flasher:
+    name: Build the ESP32-S31 Alef flasher EXE
+    needs: esp32s31
+    if: inputs.esp32s31
+    # The flasher is a Windows program built with MSVC; the image it embeds is
+    # the one the esp32s31 job just built.
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo == '' && github.repository || inputs.repo }}
+          ref: ${{ inputs.ref }}
+
+      - name: Resolve firmware metadata
+        id: firmware-meta
+        shell: bash
+        env:
+          IN_VER: ${{ inputs.version }}
+          IN_ASSET_SUFFIX: ${{ inputs.asset_suffix }}
+          IN_UPLOAD_TAG: ${{ inputs.upload_tag }}
+        run: |
+          v="$IN_VER"
+          if printf '%s' "$v" | grep -qE '^[0-9a-f]{40}$'; then
+            v="${v:0:7}"
+          fi
+          echo "FW_VER=$v" >> "$GITHUB_ENV"
+
+          asset_suffix="$IN_ASSET_SUFFIX"
+          if [ -z "$asset_suffix" ] && [ -z "$IN_UPLOAD_TAG" ]; then
+            asset_suffix="-$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "asset_suffix=$asset_suffix" >> "$GITHUB_OUTPUT"
+
+      - name: Download the ESP32-S31 image
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ds5-bridge-esp32s31-alef-merged*
+          path: image
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Build the Alef flasher EXE
+        shell: pwsh
+        env:
+          ASSET_SUFFIX: ${{ steps.firmware-meta.outputs.asset_suffix }}
+        run: |
+          # Embeds the merged image in a self-contained Windows wizard (backup,
+          # write, verify, restore, reset into the app), runs the unit tests
+          # and its --self-test against a simulated ESP32-S31 ROM, and fails if
+          # any of them does.
+          $version = if ($env:FW_VER) { $env:FW_VER } else { 'dev' }
+          ./tools/flasher/build.ps1 -Board alef `
+            -Image "image/ds5-bridge-esp32s31-alef-merged$env:ASSET_SUFFIX.bin" `
+            -Version $version `
+            -Commit (git rev-parse HEAD) `
+            -Output "artifacts/ds5-bridge-alef-flasher$env:ASSET_SUFFIX.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Alef flasher artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ds5-bridge-alef-flasher${{ steps.firmware-meta.outputs.asset_suffix }}
+          path: artifacts/ds5-bridge-alef-flasher${{ steps.firmware-meta.outputs.asset_suffix }}.exe
+          archive: false
+          if-no-files-found: error
+
+  bl616_haute:
+    name: Build BL616 Haute Adapter 4DS firmware
+    if: inputs.bl616_haute
+    # The Bouffalo SDK ships Windows builds of make, CMake and its image tools,
+    # and the pinned T-Head toolchain is the Windows one, so this job runs on
+    # Windows like the SDK's own reproducible builds.
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo == '' && github.repository || inputs.repo }}
+          ref: ${{ inputs.ref }}
+          submodules: recursive
+
+      - name: Check out the Bouffalo SDK
+        uses: actions/checkout@v5
+        with:
+          repository: bouffalolab/bl_mcu_sdk
+          ref: ${{ env.BL_SDK_REF }}
+          path: deps/bl_mcu_sdk
+
+      - name: Check out the T-Head toolchain
+        uses: actions/checkout@v5
+        with:
+          repository: bouffalolab/toolchain_gcc_t-head_windows
+          ref: ${{ env.BL_TOOLCHAIN_REF }}
+          path: deps/toolchain
+
+      - name: Check out TinyUSB
+        uses: actions/checkout@v5
+        with:
+          repository: hathach/tinyusb
+          ref: ${{ env.TINYUSB_REF }}
+          path: deps/tinyusb
+
+      - name: Resolve firmware metadata
+        id: firmware-meta
+        shell: bash
+        env:
+          IN_VER: ${{ inputs.version }}
+          IN_ASSET_SUFFIX: ${{ inputs.asset_suffix }}
+          IN_UPLOAD_TAG: ${{ inputs.upload_tag }}
+        run: |
+          v="$IN_VER"
+          if printf '%s' "$v" | grep -qE '^[0-9a-f]{40}$'; then
+            v="${v:0:7}"
+          fi
+          echo "FW_VER=$v" >> "$GITHUB_ENV"
+
+          asset_suffix="$IN_ASSET_SUFFIX"
+          if [ -z "$asset_suffix" ] && [ -z "$IN_UPLOAD_TAG" ]; then
+            asset_suffix="-$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "asset_suffix=$asset_suffix" >> "$GITHUB_OUTPUT"
+
+      - name: Build BL616 Haute firmware
+        shell: pwsh
+        run: |
+          # A short drive letter keeps the SDK's object paths (it builds with
+          # -save-temps) well under Windows' 260-character limit.
+          subst W: "$env:GITHUB_WORKSPACE"
+          $version = if ($env:FW_VER) { $env:FW_VER } else { 'dev' }
+          ./ports/bl616_haute/build.ps1 `
+            -SdkPath W:\deps\bl_mcu_sdk `
+            -ToolchainBin W:\deps\toolchain\bin `
+            -TinyUsbPath W:\deps\tinyusb `
+            -Version $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build the BL616 Haute flasher EXE
+        shell: pwsh
+        env:
+          ASSET_SUFFIX: ${{ steps.firmware-meta.outputs.asset_suffix }}
+        run: |
+          # Embeds the image just built in a self-contained Windows wizard
+          # (backup, write, verify, restore), runs its unit tests and its
+          # --self-test against a simulated ROM, and fails if any of them does.
+          $version = if ($env:FW_VER) { $env:FW_VER } else { 'dev' }
+          ./tools/flasher/build.ps1 -Board haute `
+            -Image ports/bl616_haute/build/ds5-bridge-haute-merged.bin `
+            -Version $version `
+            -Commit (git rev-parse HEAD) `
+            -Output "artifacts/ds5-bridge-haute-flasher$env:ASSET_SUFFIX.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The raw image too, for flashing by hand with Bouffalo's tools.
+          Copy-Item ports/bl616_haute/build/ds5-bridge-haute-merged.bin `
+            "artifacts/ds5-bridge-haute-merged$env:ASSET_SUFFIX.bin"
+
+      - name: Upload BL616 Haute flasher artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ds5-bridge-haute-flasher${{ steps.firmware-meta.outputs.asset_suffix }}
+          path: artifacts/ds5-bridge-haute-flasher${{ steps.firmware-meta.outputs.asset_suffix }}.exe
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload BL616 Haute image artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ds5-bridge-haute-merged${{ steps.firmware-meta.outputs.asset_suffix }}
+          path: artifacts/ds5-bridge-haute-merged${{ steps.firmware-meta.outputs.asset_suffix }}.bin
+          archive: false
+          if-no-files-found: error
+
+  release:
+    name: Attach images and flashers to release
+    needs: [esp32s31, alef_flasher, bl616_haute]
+    # Runs when every job that ran passed; jobs turned off by the inputs are
+    # skipped, not failed.
+    if: always() && !cancelled() && inputs.upload_tag != '' && !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ds5-bridge*
+          path: artifacts
+          merge-multiple: true
+          # Uploaded with archive:false, so download them as raw files.
+          skip-decompress: true
+
+      - name: Prepare release assets
+        run: |
+          set -euo pipefail
+
+          rm -rf release-assets
+          mkdir -p release-assets
+
+          shopt -s nullglob
+          for f in artifacts/*.bin artifacts/*.exe; do
+            cp "$f" release-assets/
+          done
+          if ! compgen -G "release-assets/*" > /dev/null; then
+            echo "No firmware to attach" >&2
+            exit 1
+          fi
+
+      - name: Attach packaged assets to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Pin to the workflow's own repo: when inputs.repo is set a different
+          # repo was built, so it must not decide where the assets go.
+          gh release upload "${{ inputs.upload_tag }}" \
+            release-assets/* \
+            --repo "${{ github.repository }}" --clobber
