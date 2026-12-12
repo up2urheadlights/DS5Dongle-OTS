@@ -47,6 +47,9 @@ public:
     void write(uint32_t addr, std::span<const uint8_t> data, const Progress& progress = {});
     void write_check();
     std::vector<uint8_t> read(uint32_t addr, uint32_t len, const Progress& progress = {});
+    // Restarts the chip into the firmware in flash. The ROM may not answer
+    // before it restarts, and the port goes away, so no reply is required.
+    void reset();
 
     uint64_t retries() const { return retries_; }
 

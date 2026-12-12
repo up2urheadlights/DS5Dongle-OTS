@@ -87,7 +87,7 @@ void test_framing() {
 }
 
 void test_refusals() {
-    const uint8_t refused[] = {0x40, 0x41, 0x42, 0x43, 0x80, 0x81, 0x3C, 0x21, 0x22, 0x11, 0x1A, 0x33, 0x3F, 0x00, 0x55};
+    const uint8_t refused[] = {0x40, 0x41, 0x42, 0x43, 0x80, 0x81, 0x3C, 0x22, 0x11, 0x1A, 0x33, 0x3F, 0x00, 0x55};
     for (uint8_t c : refused) {
         CHECK(!command_allowed(c));
         CHECK(throws<ProtocolError>([&] { build_frame(c, {}); }));
@@ -98,6 +98,10 @@ void test_refusals() {
     CHECK(throws<ProtocolError>([&] { build_frame(kMemoryWrite, mw); }));
     std::vector<uint8_t> huge(70000, 0);
     CHECK(throws<ProtocolError>([&] { build_frame(kFlashWrite, huge); }));
+    // Reset is allowed only bare.
+    CHECK(build_frame(kReset, {}) == (std::vector<uint8_t>{0x21, 0x00, 0x00, 0x00}));
+    const std::vector<uint8_t> one{0};
+    CHECK(throws<ProtocolError>([&] { build_frame(kReset, one); }));
 }
 
 void test_acks_and_bootinfo() {

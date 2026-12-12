@@ -90,6 +90,12 @@ bool RomClient::already_in_command_mode() {
     return ok;
 }
 
+void RomClient::reset() {
+    send(kReset, {});
+    uint8_t st[2];
+    t_.read(st, 2, 300);
+}
+
 void RomClient::send(uint8_t cmd, std::span<const uint8_t> payload) {
     t_.write(build_frame(cmd, payload));
 }
