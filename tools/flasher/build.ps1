@@ -5,7 +5,7 @@ production image, runs the unit tests (both boards' back ends) and the EXE's
 
   powershell -ExecutionPolicy Bypass -File tools\flasher\build.ps1 -Board haute `
       [-Image ports\bl616_haute\build\ds5-bridge-haute-merged.bin] `
-      [-Version <string>] [-Commit <sha>] [-Output <exe path>]
+      [-Version <string>] [-Commit <sha>] [-BuildLabel <text>] [-Output <exe path>]
 
   powershell -ExecutionPolicy Bypass -File tools\flasher\build.ps1 -Board alef `
       [-Image ports\esp32s31\build\ds5-bridge-esp32s31-alef-merged.bin] ...
@@ -19,6 +19,7 @@ param(
     [string]$Image,
     [string]$Version = 'dev',
     [string]$Commit,
+    [string]$BuildLabel = 'production build',
     [string]$Output
 )
 $ErrorActionPreference = 'Stop'
@@ -51,7 +52,7 @@ if (-not $cmake) { throw 'cmake not found (install Visual Studio with C++ and CM
 $ctest = Join-Path (Split-Path -Parent $cmake) 'ctest.exe'
 
 $Build = Join-Path (Join-Path $Here 'build') $Board
-& $cmake -S $Here -B $Build -A x64 "-DFLASHER_BOARD=$Board" "-DFLASHER_IMAGE=$Image" "-DFLASHER_FW_VERSION=$Version" "-DFLASHER_FW_COMMIT=$Commit"
+& $cmake -S $Here -B $Build -A x64 "-DFLASHER_BOARD=$Board" "-DFLASHER_IMAGE=$Image" "-DFLASHER_FW_VERSION=$Version" "-DFLASHER_FW_COMMIT=$Commit" "-DFLASHER_FW_BUILD=$BuildLabel"
 if ($LASTEXITCODE -ne 0) { throw "flasher configure failed ($LASTEXITCODE)" }
 & $cmake --build $Build --config Release --parallel
 if ($LASTEXITCODE -ne 0) { throw "flasher build failed ($LASTEXITCODE)" }
