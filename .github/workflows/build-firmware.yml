@@ -395,7 +395,7 @@ jobs:
           idf.py --preview -C ports/esp32s31 "${VERSION_ARG[@]}" build
 
           # Single image at offset 0, so flashing needs no per-file offsets. Named
-          # for the target board, the Alef; the same image runs on the CoreBoard-1.
+          # for the target board, the Alef.
           idf.py --preview -C ports/esp32s31 merge-bin \
             -o ds5-bridge-esp32s31-alef-merged.bin
 

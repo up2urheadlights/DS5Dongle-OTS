@@ -1,22 +1,17 @@
 # ESP32-S31 port
 
 Target board: the **Maple ESP32S31 Alef** (AnalogLamb / XPU Labs), a
-dongle-style breakout with the S31's high-speed USB on a Type-C port. The
-**Espressif ESP32-S31-Function-CoreBoard-1** runs the same image -- see
-[Also runs on](#also-runs-on-esp32-s31-function-coreboard-1) -- and is where the
-port was developed.
+dongle-style breakout with the S31's high-speed USB on a Type-C port. It is the
+only ESP32-S31 board supported. The Espressif ESP32-S31-Function-CoreBoard-1 is
+not: its USB port is a Type-A receptacle that always supplies 5 V, so connecting
+it to a PC needs a cable with power blocked, and the wrong cable can damage the
+board or the PC.
 
 Verified on hardware on the Alef: pairing, reconnect after a PS-hold and after a
 power-off, USB enumeration at high speed, speaker and microphone audio (recordings
 checked, speaker and microphone together), rumble, input, the lightbar handover on
 a fresh pair, a PS-hold reconnect and a power-off, and the board LED following
-the controller's colour. Earlier, on the Function-CoreBoard-1: pairing, reconnect
-after both a PS-hold power-cycle and a dongle replug, and speaker audio under
-sustained load. The CoreBoard-1's microphone result was taken at full speed,
-before this target moved to high speed, and does not carry over: the high-speed
-microphone needed the isochronous IN fix described under "High speed". The Alef
-carries the same module wired to the same pins, so nothing in the firmware
-differs between the two; only the cabling does.
+the controller's colour.
 
 The Pico2W / Waveshare RP2350B builds are unaffected; they still build from the
 top-level `CMakeLists.txt` and were verified unchanged by this work.
@@ -34,8 +29,7 @@ top-level `CMakeLists.txt` and were verified unchanged by this work.
 Pin assignments are from the schematic excerpts in the vendor's user guide
 (`xpulabs/docs_en`, `maple_esp32/src/maple_esp32s31`): BOOT1 on IO61, D2
 (SK6805-2427) DIN on IO60, and the module's `USB_DP`/`USB_DM` on the `HOST`
-connector. They match `src/port/esp32s31/board_esp32s31.h`, which is why one
-image serves both boards.
+connector. They match `src/port/esp32s31/board_esp32s31.h`.
 
 ### Cabling
 
@@ -63,40 +57,13 @@ device mode and returns, with no ID pin or VBUS-valid signal involved. The
 With no VBUS sense wired, the device attaches whenever it is powered rather than
 when a host appears. On the Alef, powered from `HOST`, those are the same event.
 
-## Also runs on: ESP32-S31-Function-CoreBoard-1
-
-Same image, different cable. On the CoreBoard-1 `USB_DP`/`USB_DM` go to the
-Type-A receptacle (Port 4); neither Type-C reaches OTG (Port 5 is the
-fixed-function USB Serial/JTAG block, Port 6 a USB-to-UART bridge). That Type-A
-port **sources 5 V** through U5, a TPS2051C whose active-high `EN` is strapped to
-`VCC_5V` by R25 (10k, populated; the R29 pull-down is not fitted) and reaches no
-GPIO, so firmware cannot switch it off. Verified on hardware: a USB mouse plugged
-into that port powers up.
-
-So on that board:
-
-1. Use an A-to-A cable with **VBUS isolated**. Tape over pin 1 (the VBUS contact)
-   of one plug rather than cutting it. Off-the-shelf "USB data blockers" do the
-   opposite, passing power and blocking data.
-2. Power the board from either Type-C port.
-
-The TPS2051C's reverse blocking protects the board from host VBUS. It does
-nothing to stop the board driving 5 V out into the host port, which is the
-direction that matters. The hardware alternative to taping is removing R25 and
-fitting R29, which straps `EN` low.
-
-A single-PC-port Y-cable also works there: D+, D- and GND from the PC to the
-Type-A port (no VBUS), and VBUS/GND from the same plug to the J2 5 V header
-(pins 39/40, GND 37/38). Watch the 500 mA budget (that board has an Ethernet
-PHY), and do not leave a Type-C plugged in at the same time.
-
-Bit-banging USB over GPIO is not an alternative on either board. Low speed has
+Bit-banging USB over GPIO is not an alternative. Low speed has
 no isochronous endpoints, so the audio class is impossible and the 64-byte DS5
 reports do not fit; full speed needs NRZI, bit stuffing and CRC at ~20 CPU
 cycles per bit, which the RP2040 only manages through PIO, and the S31 has no
 equivalent.
 
-The SoC never drives VBUS on either board: `otg_io_conf` is left null, so
+The SoC never drives VBUS: `otg_io_conf` is left null, so
 `drvvbus` is never routed out -- the self-powered-device shape IDF documents as
 `USB_PHY_SELF_POWERED_DEVICE()`.
 
@@ -127,7 +94,7 @@ without it.
 
 CI publishes `ds5-bridge-esp32s31-alef-merged.bin`: the bootloader, partition
 table and app in one image, flashed at offset 0 over the `UART` port. It is
-named for the Alef, and the same image runs on the CoreBoard-1.
+named for the Alef.
 
 ### Flashing with the Windows flasher
 
@@ -234,8 +201,8 @@ Working:
   is effectively free.
 - Config storage on `esp_partition` with a RAM shadow (IDF cannot erase a
   mapped partition, so the RP2350's XIP-pointer trick does not carry over),
-  `esp_timer` one-shots, GPIO61 boot button, RMT-driven RGB status LED (WS2812 on the
-  CoreBoard-1, SK6805 on the Alef) that shows the controller's lightbar colour once
+  `esp_timer` one-shots, GPIO61 boot button, RMT-driven RGB status LED (the Alef's
+  SK6805) that shows the controller's lightbar colour once
   connected (`port::led_set_on_color()`), task
   watchdog, USB PHY bring-up, core-1 audio worker as a pinned static task.
 - BTstack built from `lib/btstack` (pinned to the same commit the Pico SDK
