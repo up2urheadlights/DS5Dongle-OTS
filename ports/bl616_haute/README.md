@@ -193,11 +193,12 @@ asks for the adapter in boot mode (unplug, hold the button, plug in), finds the
 ROM's serial port by its USB id `VID_349B&PID_6160`, saves a full 4 MB backup
 next to the EXE (read twice and compared), erases and writes only from `0x0` to
 the image's end rounded up to 4 KB, then reads the whole flash back and checks
-every region, the untouched rest against the backup. The backup is saved,
+every region, the untouched rest against the backup, and then restarts the
+adapter into the new firmware with the ROM's reset command. The backup is saved,
 read back from disk and checked against its SHA-256 (written next to it as a
 `.sha256` file) before anything is erased. Dragging a backup `.bin` onto it (or
 menu option 2) writes the backup back with the same check. It never
-sends an eFuse, chip-erase, reset or clock command (the protocol layer refuses
+sends an eFuse, chip-erase or clock command (the protocol layer refuses
 them), and it refuses an image that would erase into the bond store at
 `0x378000`. `--self-test` runs every step against a simulated ROM without
 opening a port.

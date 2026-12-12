@@ -42,9 +42,9 @@ public:
     uint32_t touched_end() const override { return touched_end_; }
     uint32_t unknown_commands() const override { return unknown_; }
     uint32_t bad_frames() const override { return bad_checksums_; }
-    // eFuse 0x40-0x43 and 0x80/0x81, chip erase 0x3C, reset 0x21, clock 0x22.
+    // eFuse 0x40-0x43 and 0x80/0x81, chip erase 0x3C, clock 0x22.
     uint32_t refused_commands_seen() const override;
-    uint32_t app_starts() const override { return 0; }
+    uint32_t app_starts() const override { return app_starts_; }
 
 private:
     void process();
@@ -63,6 +63,7 @@ private:
     int reads_ = 0;
     uint32_t touched_begin_ = 0, touched_end_ = 0;
     uint32_t unknown_ = 0, bad_checksums_ = 0;
+    uint32_t app_starts_ = 0;
 };
 
 }  // namespace flasher::bl616

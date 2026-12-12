@@ -89,7 +89,7 @@ bool run_self_test(const Board& board, std::span<const uint8_t> image, Reporter&
     all &= check(rep, sim->unknown_commands() == 0 && sim->bad_frames() == 0,
                  "no unknown command and no damaged frame reached the ROM");
     all &= check(rep, sim->refused_commands_seen() == 0,
-                 "no eFuse, chip-erase, register-write, RAM-code or reset command was sent");
+                 "no eFuse, chip-erase, register-write or RAM-code command was sent");
     return all;
 }
 
