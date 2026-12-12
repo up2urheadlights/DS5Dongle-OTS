@@ -16,7 +16,6 @@ This fork doesn't publish RP2350 firmware.
 | Board | Status | Build and flash |
 | --- | --- | --- |
 | Maple ESP32S31 Alef | Tested on hardware | [ports/esp32s31](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/ports/esp32s31/README.md) |
-| Espressif ESP32-S31-Function-CoreBoard-1 | Runs the same firmware image | [ports/esp32s31](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/ports/esp32s31/README.md) |
 | Haute42 Adapter 4DS (BL616) | Pairing, speaker and microphone tested on hardware; single core, little headroom while audio streams | [ports/bl616_haute](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/ports/bl616_haute/README.md) |
 
 Firmware for each board is attached to the [Releases](https://github.com/up2urheadlights/DS5Dongle-OTS/releases).
