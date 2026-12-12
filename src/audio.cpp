@@ -8,19 +8,18 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
+#include <atomic>
+#include "port/port.h"
 #include "audio.h"
 #include "bt.h"
-#include "resample.h"
+#include "haptics_resample.h"
+#include "speaker_resample.h"
 #include "tusb.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include "opus.h"
 #include "utils.h"
-#include "pico/multicore.h"
-#include "pico/platform.h"
-#include "pico/flash.h"
-#include "pico/util/queue.h"
 #include "config.h"
 #include "state_mgr.h"
 #include "usb.h"
@@ -39,17 +38,19 @@
 using std::clamp;
 using std::max;
 
-static WDL_Resampler resampler;
+static HapticsResampler resampler;
 static uint8_t reportSeqCounter = 0;
 static uint8_t packetCounter = 0;
 static bool plug_headset = false;
-static bool mic_active = false; // host has opened the mic IN interface (alt != 0)
+// Written on the main task (set_mic_active), read on the core-1 audio worker.
+// Genuinely concurrent on both targets -- two real cores -- so not a plain bool.
+static std::atomic<bool> mic_active{false}; // host has opened the mic IN interface (alt != 0)
 alignas(8) static uint32_t audio_core1_stack[8192];
-queue_t audio_fifo;
-queue_t mic_fifo;
-queue_t mic_decode_fifo;
+port::Queue audio_fifo;
+port::Queue mic_fifo;
+port::Queue mic_decode_fifo;
 static uint8_t opus_buf[200];
-critical_section_t opus_cs;
+port::CriticalSection opus_cs;
 
 struct audio_raw_element {
     float data[512 * 2];
@@ -77,6 +78,43 @@ bool audio_mic_active() {
     return mic_active;
 }
 
+#if defined(PORT_ONDIE_BT_CONTROLLER)
+// The output report sequence number is per link (see bt.cpp, where the HID
+// interrupt channel opens); this file numbers the 0x32 and 0x36 reports.
+void audio_reset_report_seq() {
+    reportSeqCounter = 0;
+}
+#endif
+
+#if defined(DS5_AUDIO_STATS)
+// Per-stage counters for the speaker path, so a silent speaker can be pinned to
+// a stage instead of guessed at. The chain is:
+//   USB iso OUT -> audio_fifo -> speaker_proc (core 1, resample+opus)
+//                             -> opus_buf -> the 0x36 report -> BT
+// Printed once a second, and only while something is moving, so an idle console
+// stays readable.
+static uint32_t stat_usb_bytes = 0;    // bytes taken off the USB OUT endpoint
+static uint32_t stat_fifo_drop = 0;    // dropped because audio_fifo was full
+static uint32_t stat_opus_frames = 0;  // opus frames produced on core 1
+static uint32_t stat_bt_pkts = 0;      // audio reports handed to bt_write()
+static uint32_t stat_bt_with_audio = 0;// ...of those, ones carrying speaker data
+
+static void audio_stats_tick() {
+    static uint32_t last_ms = 0;
+    static uint32_t last_total = 0;
+    const uint32_t now = port::now_ms();
+    if (now - last_ms < 1000) return;
+    last_ms = now;
+    const uint32_t total = stat_usb_bytes + stat_bt_pkts;
+    if (total == last_total) return;
+    last_total = total;
+    printf("[AUDIO] usb=%luB drop=%lu opus=%lu bt=%lu (with audio %lu)\n",
+           (unsigned long) stat_usb_bytes, (unsigned long) stat_fifo_drop,
+           (unsigned long) stat_opus_frames, (unsigned long) stat_bt_pkts,
+           (unsigned long) stat_bt_with_audio);
+}
+#endif
+
 void update_mic_status() {
     uint8_t pkt[142]{};
     pkt[0] = 0x32;
@@ -95,14 +133,17 @@ void update_mic_status() {
     bt_write(pkt,sizeof(pkt));
 }
 
-void __not_in_flash_func(audio_loop)() {
+void PORT_FAST_FUNC(audio_loop)() {
+#if defined(DS5_AUDIO_STATS)
+    audio_stats_tick();
+#endif
     const Config_body &cfg = get_config();
     const bool mic_enabled = mic_active && !cfg.disable_mic;
     const bool speaker_enabled = !cfg.disable_speaker;
 
     // Mic playback: drain decoded mic PCM into the USB IN endpoint
     static mic_decode_element mic_pb{};
-    if (queue_try_remove(&mic_decode_fifo, &mic_pb)) {
+    if (mic_decode_fifo.try_remove(&mic_pb)) {
         if (mic_enabled) {
             // The controller mic is mono, but the USB descriptor presents a 2-channel
             // mic (matching the real DS5) so Windows doesn't conflict with its cached
@@ -132,6 +173,9 @@ void __not_in_flash_func(audio_loop)() {
 
     int16_t raw[192];
     uint32_t bytes_read = tud_audio_read(raw, sizeof(raw)); // 每次读入 384 bytes
+#if defined(DS5_AUDIO_STATS)
+    stat_usb_bytes += bytes_read;
+#endif
     int frames = bytes_read / (INPUT_CHANNELS * sizeof(int16_t));
     if (frames == 0) {
         return;
@@ -139,15 +183,16 @@ void __not_in_flash_func(audio_loop)() {
 
     static float audio_buf[512 * 2];
     static uint audio_buf_pos = 0;
-    WDL_ResampleSample *in_buf;
-    int nframes = resampler.ResamplePrepare(frames, OUTPUT_CHANNELS, &in_buf);
+    // The haptics channels of this read, for the resampler.
+    static float in_buf[sizeof(raw) / (INPUT_CHANNELS * sizeof(int16_t)) * OUTPUT_CHANNELS];
+    const int nframes = frames;
 
     // const float audio_gain = mute[0] ? 0.0f : powf(10.0f, get_config().speaker_volume / 20.0f);
     const float haptics_gain = cfg.haptics_gain;
 #if !DISABLE_SPEAKER_PROC
     if (!speaker_enabled) {
         audio_buf_pos = 0;
-        while (queue_try_remove(&audio_fifo, NULL)) {}
+        while (audio_fifo.try_remove(NULL)) {}
     }
 #endif
     for (int i = 0; i < nframes; i++) {
@@ -158,10 +203,13 @@ void __not_in_flash_func(audio_loop)() {
             if (audio_buf_pos == 512 * 2) {
                 static audio_raw_element element{};
                 memcpy(element.data, audio_buf, 512 * 2 * 4);
-                if (queue_is_full(&audio_fifo)) {
-                    queue_try_remove(&audio_fifo, NULL);
+                if (audio_fifo.is_full()) {
+                    audio_fifo.try_remove(NULL);
                 }
-                if (!queue_try_add(&audio_fifo, &element)) {
+                if (!audio_fifo.try_add(&element)) {
+#if defined(DS5_AUDIO_STATS)
+                    ++stat_fifo_drop;
+#endif
                     printf("[Audio] Warning: audio_fifo add failed\n");
                 }
                 audio_buf_pos = 0;
@@ -169,15 +217,13 @@ void __not_in_flash_func(audio_loop)() {
         }
 #endif
 
-        in_buf[i * 2] = static_cast<WDL_ResampleSample>(clamp(raw[i * INPUT_CHANNELS + 2] / 32768.0f * haptics_gain,
-                                                              -1.0f, 1.0f));
-        in_buf[i * 2 + 1] = static_cast<WDL_ResampleSample>(clamp(raw[i * INPUT_CHANNELS + 3] / 32768.0f * haptics_gain,
-                                                                  -1.0f, 1.0f));
+        in_buf[i * 2] = clamp(raw[i * INPUT_CHANNELS + 2] / 32768.0f * haptics_gain, -1.0f, 1.0f);
+        in_buf[i * 2 + 1] = clamp(raw[i * INPUT_CHANNELS + 3] / 32768.0f * haptics_gain, -1.0f, 1.0f);
     }
 
     // 3. 48kHz -> 3kHz 重采样
-    static WDL_ResampleSample out_buf[SAMPLE_SIZE]; // 64 floats = 32帧 × 2ch
-    const int out_frames = resampler.ResampleOut(out_buf, nframes, nframes / 4, OUTPUT_CHANNELS);
+    static float out_buf[SAMPLE_SIZE]; // 64 floats = 32帧 × 2ch
+    const int out_frames = haptics_resample_process(resampler, in_buf, nframes, out_buf, nframes / 4);
 
     static int8_t haptic_buf[SAMPLE_SIZE];
     static int haptic_buf_pos = 0;
@@ -229,56 +275,59 @@ void __not_in_flash_func(audio_loop)() {
             // L Headset R Speaker: 0x15
             // Headset: 0x16
             pkt[143] = 200;
-            critical_section_enter_blocking(&opus_cs);
+            opus_cs.enter();
             memcpy(pkt + 144, opus_buf, 200);
-            critical_section_exit(&opus_cs);
+            opus_cs.exit();
         }
 #endif
 
         bt_write(pkt, sizeof(pkt));
+#if defined(DS5_AUDIO_STATS)
+        ++stat_bt_pkts;
+        if (speaker_enabled) ++stat_bt_with_audio;
+#endif
         haptic_buf_pos = 0;
     }
 }
 
 void audio_init() {
-    resampler.SetMode(true, 0, false);
-    resampler.SetRates(48000, 3000);
-    resampler.SetFeedMode(true);
-    resampler.Prealloc(2, 48, 4);
+    // 48 kHz -> 3 kHz, the input frame on every sixteenth position: what
+    // WDL_Resampler gave in linear-interpolation mode (SetMode(true, 0, false))
+    // with no filter. See haptics_resample.h.
+    haptics_resample_init(resampler);
     // Mic queues are read from audio_loop on core0 every iteration, so they
     // must exist regardless of the speaker-proc build flag.
-    queue_init(&mic_fifo, sizeof(mic_element), 2);
-    queue_init(&mic_decode_fifo, sizeof(mic_decode_element), 2);
+    mic_fifo.init(sizeof(mic_element), 2);
+    mic_decode_fifo.init(sizeof(mic_decode_element), 2);
 #if !DISABLE_SPEAKER_PROC
-    queue_init(&audio_fifo, sizeof(audio_raw_element), 2);
-    critical_section_init(&opus_cs);
-    multicore_launch_core1_with_stack(core1_entry, audio_core1_stack, sizeof(audio_core1_stack));
+    audio_fifo.init(sizeof(audio_raw_element), 2);
+    opus_cs.init();
+    port::launch_worker(core1_entry, audio_core1_stack, sizeof(audio_core1_stack));
 #endif
 }
 
 static OpusEncoder *encoder;
 static OpusDecoder *decoder; // mic decoder
-static WDL_Resampler resampler_audio;
+static SpeakerResampler resampler_audio;
 
 // Speaker path: USB OUT PCM (core0 audio_fifo) -> resample -> opus encode ->
 // opus_buf for the haptics/speaker BT report. Non-blocking so core1 can also
 // service the mic path. Kept in RAM to remove XIP miss latency from the loop.
-static void __not_in_flash_func(speaker_proc)() {
+static void PORT_FAST_FUNC(speaker_proc)() {
     static audio_raw_element audio_element{};
-    if (!queue_try_remove(&audio_fifo, &audio_element)) {
+    if (!audio_fifo.try_remove(&audio_element)) {
         return;
     }
     if (get_config().disable_speaker) {
         return;
     }
     // 将 512 frames 重采样成 480 frames 以解决噪音问题。感谢 @Junhoo
-    WDL_ResampleSample *in_buf;
-    int nframes = resampler_audio.ResamplePrepare(512, 2, &in_buf);
-    for (int i = 0; i < nframes * 2; i++) {
+    float *in_buf = speaker_resample_input(resampler_audio);
+    for (int i = 0; i < SpeakerResampler::kInFrames * 2; i++) {
         in_buf[i] = audio_element.data[i];
     }
-    static WDL_ResampleSample out_buf[480 * 2];
-    resampler_audio.ResampleOut(out_buf, nframes, 480, 2);
+    static float out_buf[SpeakerResampler::kOutFrames * 2];
+    speaker_resample_process(resampler_audio, out_buf);
 
     static uint8_t out[200];
     const int encoded_len = opus_encode_float(encoder, out_buf, 480, out, sizeof(out));
@@ -288,19 +337,22 @@ static void __not_in_flash_func(speaker_proc)() {
 #endif
         return;
     }
-    critical_section_enter_blocking(&opus_cs);
+#if defined(DS5_AUDIO_STATS)
+    ++stat_opus_frames;
+#endif
+    opus_cs.enter();
     memcpy(opus_buf, out, encoded_len);
     if (encoded_len < (int) sizeof(opus_buf)) {
         memset(opus_buf + encoded_len, 0, sizeof(opus_buf) - encoded_len);
     }
-    critical_section_exit(&opus_cs);
+    opus_cs.exit();
 }
 
 // Mic path: opus packets from the controller (core0 mic_fifo) -> opus decode ->
 // PCM into mic_decode_fifo for audio_loop to push to the USB IN endpoint.
-static void __not_in_flash_func(mic_proc)() {
+static void PORT_FAST_FUNC(mic_proc)() {
     static mic_element mic_packet{};
-    if (!queue_try_remove(&mic_fifo, &mic_packet)) {
+    if (!mic_fifo.try_remove(&mic_packet)) {
         return;
     }
     if (!mic_active || get_config().disable_mic) {
@@ -318,19 +370,19 @@ static void __not_in_flash_func(mic_proc)() {
         return;
     }
     decode_element.len = decoded_samples * MIC_CHANNELS * sizeof(int16_t);
-    if (queue_is_full(&mic_decode_fifo)) {
-        queue_try_remove(&mic_decode_fifo, NULL);
+    if (mic_decode_fifo.is_full()) {
+        mic_decode_fifo.try_remove(NULL);
     }
-    queue_try_add(&mic_decode_fifo, &decode_element);
+    mic_decode_fifo.try_add(&decode_element);
 }
 
-void __not_in_flash_func(core1_entry)() {
+void PORT_FAST_FUNC(core1_entry)() {
     // Register core1 as a flash-safe victim so core0's flash_safe_execute() really
     // parks this core while flash is accessed, instead of letting it fault on XIP.
     // Used by config_save() (flash erase/program) and the BOOTSEL poll (which briefly
     // floats QSPI CSn) - the latter makes polling BOOTSEL safe while audio streams on
     // core1. Requires PICO_FLASH_ASSUME_CORE1_SAFE=0.
-    flash_safe_execute_core_init();
+    port::worker_flash_safe_init();
     int error = 0;
     encoder = opus_encoder_create(48000, 2,OPUS_APPLICATION_RESTRICTED_LOWDELAY, &error);
     if (error != 0) {
@@ -341,31 +393,48 @@ void __not_in_flash_func(core1_entry)() {
     opus_encoder_ctl(encoder,OPUS_SET_BITRATE(200 * 8 * 100));
     opus_encoder_ctl(encoder,OPUS_SET_VBR(false));
     opus_encoder_ctl(encoder,OPUS_SET_COMPLEXITY(0)); // max 4
-    resampler_audio.SetMode(true, 0, false);
-    resampler_audio.SetRates(51200, 48000);
-    resampler_audio.SetFeedMode(true);
-    resampler_audio.Prealloc(2, 512, 480);
+    speaker_resample_init(resampler_audio);
     decoder = opus_decoder_create(48000, MIC_CHANNELS, &error);
     if (error != 0) {
         printf("[Audio] OpusDecoder create failed\n");
     }
 
     while (true) {
+#if defined(PORT_ONDIE_BT_CONTROLLER)
+        // Only enter a path when its queue has an item, and wait when neither
+        // has: on the single-core BL616 the worker runs above the main loop,
+        // and port::delay_us() there blocks until a producer queues work
+        // (src/port/bl616/port_time_impl.h). A bare spin would never hand the
+        // core back. On the ESP32-S31 it is a short busy wait, as before.
+        bool work_done = false;
+        if (audio_fifo.level() > 0) {
+            speaker_proc();
+            work_done = true;
+        }
+        if (mic_fifo.level() > 0) {
+            mic_proc();
+            work_done = true;
+        }
+        if (!work_done) {
+            port::delay_us(10);
+        }
+#else
         speaker_proc();
         mic_proc();
+#endif
     }
 }
 
 // data points at the opus mic payload, len is the bytes available there.
 // In RAM (consistent with the BT-receive path) and validates len so a short
 // or malformed report can't over-read past the packet buffer.
-void __not_in_flash_func(mic_add_queue)(uint8_t *data, uint16_t len) {
+void PORT_FAST_FUNC(mic_add_queue)(uint8_t *data, uint16_t len) {
     if (!mic_active || get_config().disable_mic) return;
     if (len < MIC_OPUS_SIZE) return;
     static mic_element mic_packet{};
     memcpy(mic_packet.data, data, MIC_OPUS_SIZE);
-    if (queue_is_full(&mic_fifo)) {
-        queue_try_remove(&mic_fifo, NULL);
+    if (mic_fifo.is_full()) {
+        mic_fifo.try_remove(NULL);
     }
-    queue_try_add(&mic_fifo, &mic_packet);
+    mic_fifo.try_add(&mic_packet);
 }

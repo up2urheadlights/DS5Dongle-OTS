@@ -2,6 +2,7 @@
 // Created by awalol on 2026/5/4.
 //
 
+#include "port/port.h"
 #include "config.h"
 
 #include <cmath>
@@ -9,29 +10,22 @@
 
 #include "state_mgr.h"
 #include "utils.h"
-#include "hardware/flash.h"
-#include "hardware/sync.h"
-#include "pico/cyw43_arch.h"
-#include "pico/flash.h"
 
 constexpr uint32_t CONFIG_MAGIC = 0x66ccff00;
 constexpr uint16_t CONFIG_VERSION = 5; // 如果想要强制重置配置，再更新 CONFIG_VERSION。
-constexpr uint32_t CONFIG_FLASH_OFFSET = PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE;
 static Config config{};
 bool is_dse = false;
 
 // 编译期保护
 // 判断Config结构体是否能放进flash 256bytes
-static_assert(sizeof(Config) <= FLASH_PAGE_SIZE);
-// 配置区起始地址必须按 flash sector 对齐。
-static_assert(CONFIG_FLASH_OFFSET % FLASH_SECTOR_SIZE == 0);
+static_assert(sizeof(Config) <= port::kConfigStoragePageSize);
 
 uint32_t calc_config_crc(const Config &con) {
     return crc32(reinterpret_cast<const uint8_t *>(&con.body), sizeof(Config_body));
 }
 
 const Config *flash_config() {
-    return reinterpret_cast<const Config *>(XIP_BASE + CONFIG_FLASH_OFFSET);
+    return static_cast<const Config *>(port::config_storage_read());
 }
 
 void config_valid() {
@@ -118,26 +112,11 @@ void config_load() {
     config_valid();
 }
 
-// Runs with core1 parked (flash_safe_execute) and core0 interrupts disabled, so
-// neither core touches XIP flash while the sector is erased/programmed. Without
-// the core1 park this races the audio core and corrupts audio (buzzing).
-static void config_save_flash_op(void *param) {
-    const uint8_t *page = static_cast<const uint8_t *>(param);
-    const uint32_t interrupts = save_and_disable_interrupts();
-    flash_range_erase(CONFIG_FLASH_OFFSET, FLASH_SECTOR_SIZE);
-    flash_range_program(CONFIG_FLASH_OFFSET, page, FLASH_PAGE_SIZE);
-    restore_interrupts(interrupts);
-}
-
 bool config_save() {
     config.crc32 = calc_config_crc(config);
-    alignas(4) uint8_t page[FLASH_PAGE_SIZE];
-    memset(page, 0xff, sizeof(page));
-    memcpy(page, &config, sizeof(Config));
 
-    const int rc = flash_safe_execute(config_save_flash_op, page, 1000);
-    if (rc != PICO_OK) {
-        printf("[Config] config_save flash_safe_execute failed: %d\n", rc);
+    if (!port::config_storage_write(&config, sizeof(config))) {
+        printf("[Config] config_save storage write failed\n");
         return false;
     }
 
@@ -160,11 +139,7 @@ void set_config(const uint8_t *new_config, const uint16_t len) {
     const auto copy_len = len < sizeof(Config_body) ? len : sizeof(Config_body);
     memcpy(&config.body, new_config, copy_len);
     config_valid();
-    if (config.body.disable_pico_led) {
-        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false);
-    }else {
-        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);
-    }
+    port::led_set(!config.body.disable_pico_led);
     set_volume(config.body.speaker_volume,config.body.headset_volume);
     if (config.body.speaker_gain != 0) {
         set_gain(config.body.speaker_gain);

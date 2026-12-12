@@ -2,11 +2,11 @@
 // Created by awalol on 2026/3/4.
 //
 
+#include "port/port.h"
 #include <algorithm>
 
 #include "bt.h"
 #include "tusb.h"
-#include "bsp/board_api.h"
 #include "config.h"
 #include "state_mgr.h"
 
