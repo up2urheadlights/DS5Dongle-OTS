@@ -456,7 +456,7 @@ target_compile_definitions(app PRIVATE
     CFG_TUSB_MCU=OPT_MCU_NONE
     CFG_TUSB_OS=OPT_OS_NONE
     TUP_DCD_ENDPOINT_MAX=5
-    # Full speed, as a real DualSense and the Pico build: the descriptors'
+    # Full speed, as the Pico build (a real DualSense is high speed): the descriptors'
     # bInterval and TinyUSB's audio packet sizing then agree with the bus
     # (dcd_bl616.c forces FS to match port::kUsbSpeed).
     BOARD_TUD_MAX_SPEED=OPT_MODE_FULL_SPEED

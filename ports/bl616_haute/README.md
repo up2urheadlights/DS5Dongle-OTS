@@ -105,7 +105,8 @@ Flash). The debug build presents the same device plus the log report.
   pins. LED: GPIO27 and GPIO28, active low. Button: GPIO2, active low; held
   while plugging in, it enters the ROM USB bootloader.
 - **Full-speed USB.** The controller can do high speed, but the port forces full
-  speed (`kUsbSpeed`, DEV_CTL `FORCE_FS`), as a real DualSense and the Pico run.
+  speed (`kUsbSpeed`, DEV_CTL `FORCE_FS`), as the Pico runs. A real DualSense
+  is a high-speed device.
   At high speed the bus reset interrupt arrives before the chirp, so TinyUSB was
   told full speed while the bus ran high speed; it then sized the mic's packets
   for 4 ms frames and asserted when the mic stream opened.
