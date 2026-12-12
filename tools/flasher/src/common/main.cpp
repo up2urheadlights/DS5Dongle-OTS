@@ -147,7 +147,7 @@ void App::banner() {
     con_.say(L"================================================================");
     con_.say(L"  DS5Dongle for the " + tx().product + L"  -  firmware installer");
     con_.say(L"================================================================");
-    con_.say(std::string("  Firmware version : ") + FLASHER_FW_VERSION + " (production build)");
+    con_.say(std::string("  Firmware version : ") + FLASHER_FW_VERSION + " (" + FLASHER_FW_BUILD + ")");
     con_.say(std::string("  Source commit    : ") + FLASHER_FW_COMMIT);
     con_.say(std::string("  Image size       : ") + with_commas(image_.size()) + " bytes");
     con_.say(std::string("  Image SHA-256    : ") + (image_.empty() ? std::string("(missing)") : sha256_hex(image_)));
