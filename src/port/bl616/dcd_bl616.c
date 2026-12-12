@@ -37,7 +37,7 @@
  * (reset_end_take_due: the SOF frame number has changed twice since the
  * reset, which the host's 10 ms reset recovery always allows before its first
  * SETUP). If a SETUP still arrives first, the END goes out before it and the
- * SETUP is handed to TinyUSB after the END has been processed (reset_end_now).
+ * SETUP is handed to TinyUSB after the END has been processed (reset_end_deliver_setup).
  * The SDK's own stack reads the speed the same way, late: CherryUSB's
  * usbd_core.c takes usbd_get_port_speed() at GET_DESCRIPTOR, "before we get
  * device descriptor, we have known steady port speed". Not run on hardware.
