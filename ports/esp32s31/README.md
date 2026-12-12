@@ -400,8 +400,8 @@ make it unsafe -- check these before changing the relevant area.
   while `usb_reconnect()` slept 150 ms inside the Bluetooth handler: the main loop
   was away about 250 ms and about 50 inbound ACL packets were dropped (no HCI
   events). `usb_reconnect()` now finishes from the main loop on this target (see
-  the latent-defect entry below). The measured connect stall is 90-125 ms and
-  nothing drops. Note `kAclPacketNum = 8` is worst-case *byte* sizing, not a slot
+  the latent-defect entry below). The measured connect stall was then 90-125 ms
+  and nothing dropped (later versions; not measured on this branch). Note `kAclPacketNum = 8` is worst-case *byte* sizing, not a slot
   count. Drops are counted, split into HCI events and ACL, and reported from
   `bt_transport_poll()`.
   **Tripwire:** anything that blocks the main loop for longer, especially from
@@ -493,11 +493,14 @@ fresh PS+Share pair, PS-button reconnect, USB enumeration, speaker, mic.
   Do NOT fix it by deferring these sends into a FIFO. That is what broke the
   RP2350 once already: the gamepad paired and the USB device never appeared.
   Check the status and retry, keeping the send synchronous.
-- **`usb_reconnect()` blocks for 150 ms**, and runs from the L2CAP handler on the
-  0x20 feature reply. On ESP32-S31 that stalled the Bluetooth pump long enough to
-  overflow the VHCI ring on every connect. There it now disconnects and returns,
-  and `usb_reconnect_task()` in the main loop reconnects 150 ms later. The
-  CYW43439 holds traffic back instead of dropping it, so the Pico keeps the delay.
+- **`usb_reconnect()` blocks for 150 ms.** In the later versions it runs from the
+  L2CAP handler on the 0x20 feature reply, and on ESP32-S31 that stalled the
+  Bluetooth pump long enough to overflow the VHCI ring on every connect. On
+  v0.6.0-hotfix the 0x20 reply connects USB without the delay, and the 150 ms
+  gap is only in the host's reconnect command (`cmd.cpp`). On ESP32-S31 and
+  BL616 `usb_reconnect()` disconnects and returns, and `usb_reconnect_task()` in
+  the main loop reconnects 150 ms later. The CYW43439 holds traffic back
+  instead of dropping it, so the Pico keeps the delay.
 
 ### Investigated and reverted
 
