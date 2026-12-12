@@ -15,6 +15,7 @@ bool command_allowed(uint8_t cmd) {
         case kFlashWriteCheck:
         case kFlashSetPara:
         case kMemoryWrite:
+        case kReset:
             return true;
         default:
             return false;
@@ -35,6 +36,7 @@ std::vector<uint8_t> build_frame(uint8_t cmd, std::span<const uint8_t> payload) 
         throw ProtocolError(msg);
     }
     if (payload.size() > 0xFFFF) throw ProtocolError("payload too long");
+    if (cmd == kReset && !payload.empty()) throw ProtocolError("the reset command takes no payload");
     if (cmd == kMemoryWrite) {
         if (payload.size() != 8 || get_le32(payload.data()) != kA0IspTimeoutAddr) {
             throw ProtocolError("memory write is allowed only to the ROM's ISP timeout word");

@@ -18,7 +18,7 @@ SimulatedRom::SimulatedRom(std::vector<uint8_t> flash, SimOptions opt)
     : flash_(std::move(flash)), opt_(opt) {}
 
 uint32_t SimulatedRom::refused_commands_seen() const {
-    const uint8_t forbidden[] = {0x3C, 0x40, 0x41, 0x42, 0x43, 0x80, 0x81, 0x21, 0x22};
+    const uint8_t forbidden[] = {0x3C, 0x40, 0x41, 0x42, 0x43, 0x80, 0x81, 0x22};
     uint32_t sent = 0;
     for (uint8_t c : forbidden) sent += counts_[c];
     return sent;
@@ -102,6 +102,12 @@ void SimulatedRom::process() {
             case kMemoryWrite:
                 if (len == 8 && get_le32(&p[0]) == kA0IspTimeoutAddr) reply_ok();
                 else reply_fail(0x0001);
+                break;
+            case kReset:
+                if (len != 0) { reply_fail(0x0001); break; }
+                reply_ok();
+                ++app_starts_;
+                handshaken_ = false;  // the restarted chip runs its firmware, not the ROM
                 break;
             case kSetIspTimeout:
             case kFlashSetPara:

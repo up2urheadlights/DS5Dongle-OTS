@@ -74,9 +74,11 @@ public:
         rom_.write(addr, data, p);
         rom_.write_check();
     }
-    // The ROM has a reset command, but this program refuses it (isp_protocol.h);
-    // the user replugs the adapter instead.
-    void finish(Reporter&) override {}
+    // Restarts the adapter into the firmware in flash, so it need not be replugged.
+    void finish(Reporter& rep) override {
+        rom_.reset();
+        rep.line("  Restarted the adapter into its firmware.");
+    }
 
 private:
     RomClient rom_;
@@ -114,13 +116,14 @@ BoardText make_text() {
     };
     t.retry_steps = {L"Unplug it, hold the button, plug it in again, wait 2 seconds and let go."};
     t.next_steps = {
-        L"  1. Unplug the adapter.",
-        L"  2. Plug it back in normally (do NOT hold the button).",
-        L"  3. Pair your DualSense: hold the Create and PS buttons together until the",
+        L"  1. The adapter restarts by itself. If it does not come back within a few",
+        L"     seconds, unplug it and plug it back in (do NOT hold the button).",
+        L"  2. Pair your DualSense: hold the Create and PS buttons together until the",
         L"     light bar flashes. If it does not connect, click the adapter's button",
         L"     once to make it search.",
     };
-    t.after_other_job = {L"Unplug the adapter and plug it back in normally (do NOT hold the button)."};
+    t.after_other_job = {L"The adapter restarts by itself. If it does not come back within a few seconds,",
+                         L"unplug it and plug it back in (do NOT hold the button)."};
     t.backup_what = L"everything on the adapter (4 MB)";
     t.keep_backup_why = L"it is your copy of the adapter's original firmware";
     t.restore_warning = L"This replaces EVERYTHING on the adapter (firmware, pairings, settings) with the file.";
@@ -170,7 +173,7 @@ public:
     // (measured on this adapter: "USB Serial Device (COM4)").
     std::vector<UsbId> usb_ids() const override { return {{0x349B, 0x6160}}; }
     uint32_t open_baud() const override { return 2000000; }
-    bool resets_into_app() const override { return false; }
+    bool resets_into_app() const override { return true; }
 
     std::unique_ptr<Device> connect(Transport& t, Reporter& rep) const override {
         return std::make_unique<HauteDevice>(t, rep);
