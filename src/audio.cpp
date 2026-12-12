@@ -562,6 +562,11 @@ static void PORT_FAST_FUNC(mic_proc)() {
     if (!mic_active || get_config().mic_select == 3) {
         return;
     }
+    // No decoder means opus_decoder_create failed at start (out of heap):
+    // drop the packet; decoding through a null decoder faults the worker.
+    if (decoder == nullptr) {
+        return;
+    }
     static mic_decode_element decode_element{};
     auto decoded_samples = opus_decode(decoder, mic_packet.data, MIC_OPUS_SIZE, decode_element.data, MIC_FRAMES, false);
     if (decoded_samples <= 0) {
@@ -606,7 +611,8 @@ void PORT_FAST_FUNC(core1_entry)() {
     speaker_resample_init(resampler_audio);
     decoder = opus_decoder_create(48000, MIC_CHANNELS, &error);
     if (error != 0) {
-        printf("[Audio] OpusDecoder create failed\n");
+        printf("[Audio] OpusDecoder create failed: %d\n", error);
+        decoder = nullptr;
     }
 
     while (true) {
