@@ -1,10 +1,12 @@
 name: Build firmware (reusable)
 
 # Reusable build used by build.yml and release.yml.
-# Builds enabled firmware variants through a matrix. Standard/debug always run;
-# Pico W, Waveshare and no-batt-led compile checks are optional. When
-# `upload_tag` is set, the standard UF2 and other-board ZIP are attached to
-# that GitHub Release.
+# Builds enabled firmware variants through a matrix. Standard/debug run unless
+# `rp2350` is false (then no RP2350 job runs at all); Pico W, Waveshare and
+# no-batt-led compile checks are optional. When `upload_tag` is set, the
+# standard UF2 and other-board ZIP (when RP2350 was built) and the ESP32-S31
+# and BL616 images and flasher EXEs (when built) are attached to that GitHub
+# Release.
 
 on:
   workflow_call:
@@ -34,6 +36,11 @@ on:
         required: false
         type: string
         default: ""
+      rp2350:
+        description: Build the RP2350 firmware (standard and debug UF2, plus the optional variants below)
+        required: false
+        type: boolean
+        default: true
       picow:
         description: Also build the Pico W UF2 (-DPICO_W_BUILD=ON)
         required: false
@@ -49,10 +56,35 @@ on:
         required: false
         type: boolean
         default: false
+      esp32s31:
+        description: Also build the ESP32-S31 merged flash image and the Alef flasher EXE
+        required: false
+        type: boolean
+        default: false
+      bl616_haute:
+        description: Also build the BL616 (Haute Adapter 4DS) firmware and its flasher EXE
+        required: false
+        type: boolean
+        default: false
 
 env:
+  # The RP2350 build keeps v0.7.2's pins.
   PICO_SDK_REF: 2.2.0
   TINYUSB_REF: 0.20.0
+  # The BL616 port's own controller driver (src/port/bl616/dcd_bl616.c) was
+  # written and tested against this TinyUSB commit (the tree v0.8.0's Pico build
+  # pins), so the BL616 job builds with it rather than with TINYUSB_REF.
+  BL616_TINYUSB_REF: 98741b55959564746998d0453c32d87064629d7c
+  # esp32s31 is a preview target: it exists only on ESP-IDF master, which has no
+  # tagged release and no versioned container image. Pinned by commit for the same
+  # reason PICO_SDK_REF and TINYUSB_REF are -- floating on espressif/idf:latest
+  # broke this job when master changed under it.
+  IDF_REF: 08e0d30a74ad0bfd5a34933142b80f45619ee410
+  # BL616: Bouffalo's SDK (2.3.24) and its Windows T-Head toolchain
+  # (Xuantie-900 GCC 10.2.0, V2.6.1 B-20220906), pinned by commit like the refs
+  # above. TinyUSB is BL616_TINYUSB_REF.
+  BL_SDK_REF: d9306a4a221db414131337ec95113e3adaf7072b
+  BL_TOOLCHAIN_REF: 072fc29d765774d66366c57a4d962e90c366ef1b
   PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
   ARM_TOOLCHAIN_VERSION: 14.2.rel1
   ARM_TOOLCHAIN_URL: https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi.tar.xz
@@ -66,6 +98,7 @@ env:
 jobs:
   plan:
     name: Plan firmware matrix
+    if: inputs.rp2350
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
@@ -148,6 +181,7 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: plan
+    if: inputs.rp2350
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -289,10 +323,275 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  esp32s31:
+    name: Build ESP32-S31 firmware
+    if: inputs.esp32s31
+    runs-on: ubuntu-latest
+    env:
+      IDF_PATH: ${{ github.workspace }}/esp-idf
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo == '' && github.repository || inputs.repo }}
+          ref: ${{ inputs.ref }}
+          submodules: recursive
+
+      - name: Resolve firmware metadata
+        id: firmware-meta
+        shell: bash
+        env:
+          IN_VER: ${{ inputs.version }}
+          IN_ASSET_SUFFIX: ${{ inputs.asset_suffix }}
+          IN_UPLOAD_TAG: ${{ inputs.upload_tag }}
+        run: |
+          v="$IN_VER"
+          if printf '%s' "$v" | grep -qE '^[0-9a-f]{40}$'; then
+            v="${v:0:7}"
+          fi
+          echo "FW_VER=$v" >> "$GITHUB_ENV"
+
+          asset_suffix="$IN_ASSET_SUFFIX"
+          if [ -z "$asset_suffix" ] && [ -z "$IN_UPLOAD_TAG" ]; then
+            asset_suffix="-$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "asset_suffix=$asset_suffix" >> "$GITHUB_OUTPUT"
+
+      - name: Cache ESP-IDF and tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/esp-idf
+            ~/.espressif
+          key: ${{ runner.os }}-idf-${{ env.IDF_REF }}-esp32s31
+
+      - name: Install ESP-IDF at the pinned ref
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git wget flex bison gperf python3 python3-pip \
+            python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util
+
+          # Fetch just the pinned commit rather than the full history.
+          if [ ! -d "$IDF_PATH/.git" ]; then
+            git init "$IDF_PATH"
+            git -C "$IDF_PATH" remote add origin https://github.com/espressif/esp-idf.git
+            git -C "$IDF_PATH" fetch --depth 1 origin "$IDF_REF"
+            git -C "$IDF_PATH" checkout --detach FETCH_HEAD
+            git -C "$IDF_PATH" submodule update --init --depth 1 --recursive
+          fi
+          "$IDF_PATH/install.sh" esp32s31
+
+      - name: Build ESP32-S31 firmware
+        shell: bash
+        env:
+          ASSET_SUFFIX: ${{ steps.firmware-meta.outputs.asset_suffix }}
+        run: |
+          . "$IDF_PATH/export.sh"
+
+          VERSION_ARG=()
+          [ -n "${FW_VER:-}" ] && VERSION_ARG=(-DVERSION="$FW_VER")
+
+          # --preview is required: esp32s31 is not a released target.
+          # The target itself comes from ports/esp32s31/sdkconfig.defaults.
+          idf.py --preview -C ports/esp32s31 "${VERSION_ARG[@]}" build
+
+          # Single image at offset 0, so flashing needs no per-file offsets. Named
+          # for the target board, the Alef.
+          idf.py --preview -C ports/esp32s31 merge-bin \
+            -o ds5-bridge-esp32s31-alef-merged.bin
+
+          mkdir -p artifacts
+          cp ports/esp32s31/build/ds5-bridge-esp32s31-alef-merged.bin \
+             "artifacts/ds5-bridge-esp32s31-alef-merged${ASSET_SUFFIX}.bin"
+
+      - name: Upload ESP32-S31 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ds5-bridge-esp32s31-alef-merged${{ steps.firmware-meta.outputs.asset_suffix }}
+          path: artifacts/ds5-bridge-esp32s31-alef-merged${{ steps.firmware-meta.outputs.asset_suffix }}.bin
+          archive: false
+          if-no-files-found: error
+
+  alef_flasher:
+    name: Build the ESP32-S31 Alef flasher EXE
+    needs: esp32s31
+    if: inputs.esp32s31
+    # The flasher is a Windows program built with MSVC; the image it embeds is
+    # the one the esp32s31 job just built.
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo == '' && github.repository || inputs.repo }}
+          ref: ${{ inputs.ref }}
+
+      - name: Resolve firmware metadata
+        id: firmware-meta
+        shell: bash
+        env:
+          IN_VER: ${{ inputs.version }}
+          IN_ASSET_SUFFIX: ${{ inputs.asset_suffix }}
+          IN_UPLOAD_TAG: ${{ inputs.upload_tag }}
+        run: |
+          v="$IN_VER"
+          if printf '%s' "$v" | grep -qE '^[0-9a-f]{40}$'; then
+            v="${v:0:7}"
+          fi
+          echo "FW_VER=$v" >> "$GITHUB_ENV"
+
+          asset_suffix="$IN_ASSET_SUFFIX"
+          if [ -z "$asset_suffix" ] && [ -z "$IN_UPLOAD_TAG" ]; then
+            asset_suffix="-$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "asset_suffix=$asset_suffix" >> "$GITHUB_OUTPUT"
+
+      - name: Download the ESP32-S31 image
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ds5-bridge-esp32s31-alef-merged*
+          path: image
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Build the Alef flasher EXE
+        shell: pwsh
+        env:
+          ASSET_SUFFIX: ${{ steps.firmware-meta.outputs.asset_suffix }}
+        run: |
+          # Embeds the merged image in a self-contained Windows wizard (backup,
+          # write, verify, restore, reset into the app), runs the unit tests
+          # and its --self-test against a simulated ESP32-S31 ROM, and fails if
+          # any of them does.
+          $version = if ($env:FW_VER) { $env:FW_VER } else { 'dev' }
+          ./tools/flasher/build.ps1 -Board alef `
+            -Image "image/ds5-bridge-esp32s31-alef-merged$env:ASSET_SUFFIX.bin" `
+            -Version $version `
+            -Commit (git rev-parse HEAD) `
+            -Output "artifacts/ds5-bridge-alef-flasher$env:ASSET_SUFFIX.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Alef flasher artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ds5-bridge-alef-flasher${{ steps.firmware-meta.outputs.asset_suffix }}
+          path: artifacts/ds5-bridge-alef-flasher${{ steps.firmware-meta.outputs.asset_suffix }}.exe
+          archive: false
+          if-no-files-found: error
+
+  bl616_haute:
+    name: Build BL616 Haute Adapter 4DS firmware
+    if: inputs.bl616_haute
+    # The Bouffalo SDK ships Windows builds of make, CMake and its image tools,
+    # and the pinned T-Head toolchain is the Windows one, so this job runs on
+    # Windows like the SDK's own reproducible builds.
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo == '' && github.repository || inputs.repo }}
+          ref: ${{ inputs.ref }}
+          submodules: recursive
+
+      - name: Check out the Bouffalo SDK
+        uses: actions/checkout@v5
+        with:
+          repository: bouffalolab/bl_mcu_sdk
+          ref: ${{ env.BL_SDK_REF }}
+          path: deps/bl_mcu_sdk
+
+      - name: Check out the T-Head toolchain
+        uses: actions/checkout@v5
+        with:
+          repository: bouffalolab/toolchain_gcc_t-head_windows
+          ref: ${{ env.BL_TOOLCHAIN_REF }}
+          path: deps/toolchain
+
+      - name: Check out TinyUSB
+        uses: actions/checkout@v5
+        with:
+          repository: hathach/tinyusb
+          ref: ${{ env.BL616_TINYUSB_REF }}
+          path: deps/tinyusb
+
+      - name: Resolve firmware metadata
+        id: firmware-meta
+        shell: bash
+        env:
+          IN_VER: ${{ inputs.version }}
+          IN_ASSET_SUFFIX: ${{ inputs.asset_suffix }}
+          IN_UPLOAD_TAG: ${{ inputs.upload_tag }}
+        run: |
+          v="$IN_VER"
+          if printf '%s' "$v" | grep -qE '^[0-9a-f]{40}$'; then
+            v="${v:0:7}"
+          fi
+          echo "FW_VER=$v" >> "$GITHUB_ENV"
+
+          asset_suffix="$IN_ASSET_SUFFIX"
+          if [ -z "$asset_suffix" ] && [ -z "$IN_UPLOAD_TAG" ]; then
+            asset_suffix="-$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "asset_suffix=$asset_suffix" >> "$GITHUB_OUTPUT"
+
+      - name: Build BL616 Haute firmware
+        shell: pwsh
+        run: |
+          # A short drive letter keeps the SDK's object paths (it builds with
+          # -save-temps) well under Windows' 260-character limit.
+          subst W: "$env:GITHUB_WORKSPACE"
+          $version = if ($env:FW_VER) { $env:FW_VER } else { 'dev' }
+          # The production image: no debug log port.
+          ./ports/bl616_haute/build.ps1 `
+            -SdkPath W:\deps\bl_mcu_sdk `
+            -ToolchainBin W:\deps\toolchain\bin `
+            -TinyUsbPath W:\deps\tinyusb `
+            -Version $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build the BL616 Haute flasher EXE
+        shell: pwsh
+        env:
+          ASSET_SUFFIX: ${{ steps.firmware-meta.outputs.asset_suffix }}
+        run: |
+          # Embeds the production image just built in a self-contained Windows
+          # wizard (backup, write, verify, restore), runs its unit tests and its
+          # --self-test against a simulated ROM, and fails if any of them does.
+          $version = if ($env:FW_VER) { $env:FW_VER } else { 'dev' }
+          ./tools/flasher/build.ps1 -Board haute `
+            -Image ports/bl616_haute/build/ds5-bridge-haute-merged.bin `
+            -Version $version `
+            -Commit (git rev-parse HEAD) `
+            -Output "artifacts/ds5-bridge-haute-flasher$env:ASSET_SUFFIX.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The raw image too, for flashing by hand with Bouffalo's tools.
+          Copy-Item ports/bl616_haute/build/ds5-bridge-haute-merged.bin `
+            "artifacts/ds5-bridge-haute-merged$env:ASSET_SUFFIX.bin"
+
+      - name: Upload BL616 Haute flasher artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ds5-bridge-haute-flasher${{ steps.firmware-meta.outputs.asset_suffix }}
+          path: artifacts/ds5-bridge-haute-flasher${{ steps.firmware-meta.outputs.asset_suffix }}.exe
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload BL616 Haute image artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ds5-bridge-haute-merged${{ steps.firmware-meta.outputs.asset_suffix }}
+          path: artifacts/ds5-bridge-haute-merged${{ steps.firmware-meta.outputs.asset_suffix }}.bin
+          archive: false
+          if-no-files-found: error
+
   release:
     name: Attach UF2s to release
-    needs: build
-    if: inputs.upload_tag != ''
+    needs: [build, esp32s31, alef_flasher, bl616_haute]
+    # Runs when every job that ran passed; jobs turned off by the inputs are
+    # skipped, not failed.
+    if: always() && !cancelled() && inputs.upload_tag != '' && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -316,25 +615,31 @@ jobs:
       - name: Prepare release assets
         env:
           ASSET_SUFFIX: ${{ inputs.asset_suffix }}
+          RP2350: ${{ inputs.rp2350 }}
         run: |
           set -euo pipefail
 
           rm -rf release-assets other-boards
           mkdir -p release-assets other-boards
 
-          standard="artifacts/ds5-bridge${ASSET_SUFFIX}.uf2"
-          if [ ! -f "$standard" ]; then
-            echo "Missing standard firmware: $standard" >&2
-            exit 1
+          if [ "$RP2350" = "true" ]; then
+            standard="artifacts/ds5-bridge${ASSET_SUFFIX}.uf2"
+            if [ ! -f "$standard" ]; then
+              echo "Missing standard firmware: $standard" >&2
+              exit 1
+            fi
+            cp "$standard" "release-assets/ds5-bridge${ASSET_SUFFIX}.uf2"
           fi
-          cp "$standard" "release-assets/ds5-bridge${ASSET_SUFFIX}.uf2"
 
-          config_tool="tools/config_tool.py"
-          if [ ! -f "$config_tool" ]; then
-            echo "Missing config tool: $config_tool" >&2
+          # ESP32-S31 and BL616 images and their flasher EXEs, when built.
+          shopt -s nullglob
+          for f in artifacts/*.bin artifacts/*.exe; do
+            cp "$f" release-assets/
+          done
+          if ! compgen -G "release-assets/*" > /dev/null; then
+            echo "No firmware to attach" >&2
             exit 1
           fi
-          cp "$config_tool" release-assets/config_tool.py
 
           shopt -s nullglob
           for uf2 in artifacts/*.uf2; do

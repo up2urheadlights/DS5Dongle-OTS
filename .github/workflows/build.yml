@@ -15,6 +15,11 @@ jobs:
     uses: ./.github/workflows/build-firmware.yml
     with:
       version: ${{ github.sha }}   # reusable build shortens a full SHA to 7
-      picow: true
-      waveshare: true
-      no_batt_led_check: true
+      # DS5Dongle-OTS builds only its two boards: the ESP32-S31 Alef and the
+      # BL616 Haute42 Adapter 4DS (each image plus its flasher EXE). No RP2350.
+      rp2350: false
+      picow: false
+      waveshare: false
+      no_batt_led_check: false
+      esp32s31: true
+      bl616_haute: true
