@@ -15,20 +15,20 @@ This fork doesn't publish RP2350 firmware.
 
 | Board | Status | Build and flash |
 | --- | --- | --- |
-| Maple ESP32S31 Alef | Tested on hardware | [ports/esp32s31](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/ports/esp32s31/README.md) |
-| Espressif ESP32-S31-Function-CoreBoard-1 | Runs the same firmware image | [ports/esp32s31](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/ports/esp32s31/README.md) |
-| Haute42 Adapter 4DS (BL616) | Pairing, speaker and microphone tested on hardware; single core, little headroom while audio streams | [ports/bl616_haute](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/ports/bl616_haute/README.md) |
+| Maple ESP32S31 Alef | Tested on hardware | [ports/esp32s31](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/ports/esp32s31/README.md) |
+| Espressif ESP32-S31-Function-CoreBoard-1 | Runs the same firmware image | [ports/esp32s31](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/ports/esp32s31/README.md) |
+| Haute42 Adapter 4DS (BL616) | Pairing, speaker and microphone tested on hardware; single core, little headroom while audio streams | [ports/bl616_haute](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/ports/bl616_haute/README.md) |
 
 Firmware for each board is attached to the [Releases](https://github.com/up2urheadlights/DS5Dongle-OTS/releases).
 Each release also has a Windows flasher EXE for each board, with the image built
-in: [Alef](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/ports/esp32s31/README.md#flashing-with-the-windows-flasher),
-[Haute42 Adapter 4DS](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/ports/bl616_haute/README.md#flash).
+in: [Alef](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/ports/esp32s31/README.md#flashing-with-the-windows-flasher),
+[Haute42 Adapter 4DS](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/ports/bl616_haute/README.md#flash).
 
 ## How this fork relates to DS5Dongle
 
 - Board-specific code sits behind a platform layer, so DS5Dongle's own code
   stays as close to upstream as possible.
-- `master` is an exact copy of awalol's `master`. `ots`, the default branch, is
+- `master` is an exact copy of awalol's `master`. `OTS`, the default branch, is
   where the ports live, and awalol's `master` is merged into it regularly.
 - Fixes that aren't specific to a board are offered back to DS5Dongle as pull
   requests.
@@ -36,7 +36,7 @@ in: [Alef](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/ports/esp32
   `v0.8.0-ots.1`.
 
 For DS5Dongle's features, pairing, the BOOTSEL/BOOT button actions and
-configuration, see [DS5Dongle's README](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/README.md).
+configuration, see [DS5Dongle's README](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/README.md).
 
 ## Issues
 
@@ -45,6 +45,6 @@ Pico 2 W belong in [DS5Dongle's issues](https://github.com/awalol/DS5Dongle/issu
 
 ## License and credit
 
-DS5Dongle is © 2026 awalol, MIT License ([LICENSE](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/ots/LICENSE)). The changes in
+DS5Dongle is © 2026 awalol, MIT License ([LICENSE](https://github.com/up2urheadlights/DS5Dongle-OTS/blob/OTS/LICENSE)). The changes in
 this fork are under the same license. `src/audio.cpp` carries its own
 Mozilla Public License 2.0 header, which applies to that file.
