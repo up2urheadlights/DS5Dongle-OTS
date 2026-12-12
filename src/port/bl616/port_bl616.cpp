@@ -352,8 +352,8 @@ void led_reset_on_color() {}
 
 const uint8_t kUsbRhPort = 0;
 
-// Full speed, although the BL616 controller and PHY can do high speed: a real
-// DualSense is a full-speed device, and at high speed this driver gave TinyUSB
+// Full speed, although the BL616 controller and PHY can do high speed, as a real
+// DualSense does. At high speed this driver gave TinyUSB
 // the speed read at the bus reset, before the chirp (full), while the bus ran
 // high speed. TinyUSB then sized the mic's packets for 4 ms frames against a
 // 1 ms descriptor and asserted when the mic stream opened. dcd_bl616.c sets
