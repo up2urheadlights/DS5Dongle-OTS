@@ -347,13 +347,15 @@ void led_reset_on_color() {}
 
 const uint8_t kUsbRhPort = 0;
 
-// Full speed, although the BL616 controller and PHY can do high speed, as a real
-// DualSense does. At high speed this driver gave TinyUSB
-// the speed read at the bus reset, before the chirp (full), while the bus ran
-// high speed. TinyUSB then sized the mic's packets for 4 ms frames against a
-// 1 ms descriptor and asserted when the mic stream opened. dcd_bl616.c sets
-// FORCE_FS from this value.
-const uint8_t kUsbSpeed = TUSB_SPEED_FULL;
+// High speed, as a real DualSense and the ESP32-S31 Alef. The one speed setting
+// of this port, with BOARD_TUD_MAX_SPEED in ports/bl616_haute/CMakeLists.txt
+// (which must agree): dcd_bl616.c sets DEV_CTL FORCE_FS only when this is
+// full speed. The bus reset interrupt comes before the high-speed chirp, so
+// dcd_bl616.c tells TinyUSB the speed at the reset's end, not at the interrupt
+// (at the interrupt it read full while the bus ran high, and TinyUSB then sized
+// the mic's packets for 4 ms frames and asserted when the mic opened).
+// High speed on this port has not been run on hardware.
+const uint8_t kUsbSpeed = TUSB_SPEED_HIGH;
 
 void board_init() {
     // Nothing before tusb_init(): the USB clock is set up by board_init() in

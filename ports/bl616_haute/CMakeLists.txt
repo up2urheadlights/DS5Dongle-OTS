@@ -303,7 +303,7 @@ ds5_ram_spec(std IN_PLACE "${DS5_SDK_LIB_DIR}/libstd.a" "interrupt.c.obj interru
 # (not HCI's 10 KB event handler and state machine); what the main loop calls
 # every pass and what runs for every input report from the pad.
 set(_ram_app
-    "dcd_bl616.c.obj dcd_int_handler|usb_isr|dcd_edpt_xfer|dcd_edpt_stall|dcd_edpt_clear_stall|bl616_dcd_poll|vdma_.*|complete_out|iso_zlp_.*|cancel_zlp|set_ep_fifomap|reset_fifo|ep0_reset_state|wait_reg_clear.*|dcd_int_enable|dcd_int_disable|diag_usb_.*|usbrec_setup|usbrec_in_data|usbrec_out_data|usbrec_stall|usbrec_wanted"
+    "dcd_bl616.c.obj dcd_int_handler|usb_isr|dcd_edpt_xfer|dcd_edpt_stall|dcd_edpt_clear_stall|bl616_dcd_poll|vdma_.*|complete_out|iso_zlp_.*|reset_end_take_due.*|cancel_zlp|set_ep_fifomap|reset_fifo|ep0_reset_state|wait_reg_clear.*|dcd_int_enable|dcd_int_disable|diag_usb_.*|usbrec_setup|usbrec_in_data|usbrec_out_data|usbrec_stall|usbrec_wanted"
     "tusb_fifo.c.obj"
     "usbd.c.obj tud_task_ext|dcd_event_handler|usbd_edpt_xfer|usbd_edpt_claim|usbd_edpt_release|usbd_edpt_busy|usbd_edpt_stalled|tud_mounted|tud_suspended"
     "audio_device.c.obj audiod_xfer_isr|audiod_xfer_cb|audiod_sof_isr|tud_audio_n_available|tud_audio_n_read|tud_audio_n_write|tud_audio_n_get_ep_in_ff|tud_audio_n_get_ep_out_ff|tud_audio_n_get_ep_in_fifo_threshold|tud_audio_rx_done_isr|tud_audio_tx_done_isr"
@@ -457,10 +457,12 @@ target_compile_definitions(app PRIVATE
     CFG_TUSB_MCU=OPT_MCU_NONE
     CFG_TUSB_OS=OPT_OS_NONE
     TUP_DCD_ENDPOINT_MAX=5
-    # Full speed, as the Pico build (a real DualSense is high speed): the descriptors'
-    # bInterval and TinyUSB's audio packet sizing then agree with the bus
-    # (dcd_bl616.c forces FS to match port::kUsbSpeed).
-    BOARD_TUD_MAX_SPEED=OPT_MODE_FULL_SPEED
+    # High speed, as a real DualSense and the ESP32-S31 Alef: the shared
+    # descriptors encode bInterval for it (ep_interval(), an exponent at high
+    # speed) and serve a device qualifier. Must agree with port::kUsbSpeed
+    # (src/port/bl616/port_bl616.cpp); dcd_bl616.c forces full speed only when
+    # that is full, and gives TinyUSB the speed at the bus reset's end.
+    BOARD_TUD_MAX_SPEED=OPT_MODE_HIGH_SPEED
     ENABLE_BATT_LED=1
     # Always 0 here: there is no endpoint left for a CDC port (the debug log
     # rides a HID feature report instead, DS5_BL616_DIAG_LOG).
