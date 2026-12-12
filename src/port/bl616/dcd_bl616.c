@@ -25,12 +25,22 @@
  * init lost the port during Bluetooth bring-up. GPIO32/33 are never touched
  * (not led out on QFN40); the USB PHY needs no pin mux.
  *
- * Speed: the controller runs at the speed TinyUSB is initialised for
- * (rh_init->speed, port::kUsbSpeed): full speed sets DEV_CTL FORCE_FS and the
- * full-speed SOF timer, as the SDK driver does without CONFIG_USB_HS. The bus
- * reset interrupt comes before the high-speed chirp, so at high speed the
- * speed read there (and given to TinyUSB) is still full speed; this port
- * therefore runs at full speed, where the two cannot disagree.
+ * Speed: the controller is allowed the speed TinyUSB is initialised for
+ * (rh_init->speed, port::kUsbSpeed, high on this port): high speed clears
+ * DEV_CTL FORCE_FS and sets the high-speed SOF timer, as the SDK driver does
+ * with CONFIG_USB_HS; full speed sets FORCE_FS and the full-speed timer.
+ * The bus reset interrupt comes BEFORE the high-speed chirp: the debug log of
+ * variant O read "full" (spd_typ 0, hs_en 0) at the reset and "high" (spd_typ
+ * 2, hs_en 1) at the first SETUP. So the reset is reported to TinyUSB in two
+ * edges: DCD_EVENT_BUS_RESET_START at the interrupt (the stack stops using its
+ * endpoints), DCD_EVENT_BUS_RESET_END with the speed once the bus runs again
+ * (reset_end_take_due: the SOF frame number has changed twice since the
+ * reset, which the host's 10 ms reset recovery always allows before its first
+ * SETUP). If a SETUP still arrives first, the END goes out before it and the
+ * SETUP is handed to TinyUSB after the END has been processed (reset_end_now).
+ * The SDK's own stack reads the speed the same way, late: CherryUSB's
+ * usbd_core.c takes usbd_get_port_speed() at GET_DESCRIPTOR, "before we get
+ * device descriptor, we have known steady port speed". Not run on hardware.
  */
 
 #include "tusb_option.h"
@@ -43,6 +53,7 @@
 #include <string.h>
 
 #include "device/dcd.h"
+#include "device/usbd_pvt.h" /* usbd_defer_func(), for a SETUP that beats the reset's end */
 
 #include "bflb_core.h"
 #include "bflb_clock.h"
@@ -131,6 +142,15 @@ static volatile bool g_started;
 /* Full speed forced (DEV_CTL FORCE_FS) unless TinyUSB is initialised for high
  * speed; set by dcd_init(), which runs before bl616_dcd_start(). */
 static volatile bool g_force_fs = true;
+/* A bus reset whose end (and speed) TinyUSB has not been told yet, and the SOF
+ * frame numbers seen since it (reset_end_take_due). */
+static volatile bool g_reset_end_pending;
+static volatile uint8_t g_reset_sfn_changes;
+static volatile uint32_t g_reset_sfn_last;
+/* Resets whose end was reported at a SETUP rather than from the SOF, in
+ * production too; that SETUP's 8 bytes wait here for TinyUSB. */
+static volatile uint32_t g_reset_end_at_setup;
+static uint8_t g_held_setup[8];
 static volatile bool g_want_connected;
 static volatile bool g_int_enabled;
 static volatile bool g_remote_wakeup_pending;
@@ -572,6 +592,65 @@ static const char *speed_name(tusb_speed_t s)
 }
 #endif
 
+/* ------------------------------------------------------- bus reset, two edges
+ *
+ * The bus reset interrupt arrives before the high-speed chirp, so the speed is
+ * not known there (header comment). TinyUSB is given the reset's START at the
+ * interrupt and its END, with the speed, once the bus is running again. */
+
+/* Called with the controller interrupt masked or from it. True once the SOF
+ * frame number has changed twice since the reset: by then SOFs are flowing at
+ * the negotiated speed. Two changes rather than one, so that a frame number the
+ * controller might clear during the reset itself does not count as the bus
+ * running. */
+static bool reset_end_take_due(void)
+{
+    if (!g_reset_end_pending) {
+        return false;
+    }
+    uint32_t const sfn = getreg32(BFLB_USB_BASE + USB_DEV_SFN_OFFSET) & USB_SOFN_MASK;
+    if (sfn == g_reset_sfn_last) {
+        return false;
+    }
+    g_reset_sfn_last = sfn;
+    if (++g_reset_sfn_changes < 2u) {
+        return false;
+    }
+    g_reset_end_pending = false;
+    return true;
+}
+
+/* Reports the reset's end with the speed the controller now reads. Called
+ * with the controller interrupt masked (bl616_dcd_poll, interrupts globally
+ * off) or from it; in_isr is true in both, so TinyUSB's queue takes no lock of
+ * its own (OPT_OS_NONE). */
+static void reset_end_report(const char *trigger)
+{
+    tusb_speed_t const speed = port_speed();
+    DIAG(uint32_t const csr = getreg32(BFLB_USB_BASE + USB_OTG_CSR_OFFSET);
+         uint32_t const ctl = getreg32(BFLB_USB_BASE + USB_DEV_CTL_OFFSET);
+         diag_logf("[usb] t=%lu bus reset end (%s): %s speed told to TinyUSB (otg_csr=0x%08lx spd_typ=%lu, dev_ctl=0x%08lx"
+                   " hs_en=%lu force_fs=%lu), %lu reset end(s) reported at a SETUP so far\r\n",
+                   (unsigned long)bflb_mtimer_get_time_ms(), trigger, speed_name(speed), (unsigned long)csr,
+                   (unsigned long)((csr & USB_SPD_TYP_HOV_POV_MASK) >> USB_SPD_TYP_HOV_POV_SHIFT), (unsigned long)ctl,
+                   (unsigned long)((ctl & USB_HS_EN_HOV) ? 1u : 0u), (unsigned long)((ctl & USB_FORCE_FS) ? 1u : 0u),
+                   (unsigned long)g_reset_end_at_setup));
+    (void)trigger;
+    dcd_event_bus_reset(0, speed, true); /* DCD_EVENT_BUS_RESET_END */
+}
+
+/* Runs in tud_task, after TinyUSB has processed the reset's END: a SETUP that
+ * arrived before the END could be reported. Queued behind the END on purpose:
+ * TinyUSB's reset handling (usbd_reset) zeroes its count of queued SETUPs, so a
+ * SETUP queued with the END, before TinyUSB processed it, would be dropped. */
+static void reset_end_deliver_setup(void *param)
+{
+    (void)param;
+    uintptr_t const flags = bflb_irq_save();
+    dcd_event_setup_received(0, g_held_setup, true);
+    bflb_irq_restore(flags);
+}
+
 static void reset_all_fifos(void)
 {
     reset_fifo(USB_FIFO_F0);
@@ -793,7 +872,9 @@ bool bl616_dcd_started(void)
  * boot, start USB anyway so a keyboard-only or unpaired adapter still
  * enumerates. Normally bl616_dcd_start() has already run.
  * Variant U: also completes a deferred isochronous zero-length IN transfer
- * whose frame has passed (iso_zlp_take_due), in case no USB interrupt came. */
+ * whose frame has passed (iso_zlp_take_due), in case no USB interrupt came.
+ * Also reports a bus reset's end to TinyUSB once SOFs flow again
+ * (reset_end_take_due). */
 void bl616_dcd_poll(void)
 {
     if (!g_started) {
@@ -804,6 +885,12 @@ void bl616_dcd_poll(void)
         return;
     }
     uintptr_t const flags = bflb_irq_save();
+    /* The bus reset's end, normally found here during the host's reset
+     * recovery, when no USB interrupt comes. Reported with interrupts still
+     * off, so no SETUP can be queued between the decision and the END. */
+    if (reset_end_take_due()) {
+        reset_end_report("SOF running");
+    }
     uint8_t const due = iso_zlp_take_due();
     bflb_irq_restore(flags);
     if (due != 0) {
@@ -1175,9 +1262,11 @@ static void diag_usb_setup(const uint8_t *s)
     g_diag_suspended = false;
     ev_push(false, EV_SETUP, 0, (uint16_t)(type | (req << 8)), (uint32_t)value | ((uint32_t)index << 16));
     if (g_speed_after_reset_pending) {
-        /* The bus reset interrupt may come before the high-speed chirp has
-         * finished; by the first SETUP the speed is settled. TinyUSB keeps the
-         * speed it was given at the reset. */
+        /* The bus reset interrupt comes before the high-speed chirp has
+         * finished; by the first SETUP the speed is settled. TinyUSB has the
+         * speed of the reset's END (reset_end_report), normally already
+         * reported from the SOF; if not, it is reported right after this
+         * line, so "TinyUSB has" then still shows the speed from before. */
         g_speed_after_reset_pending = false;
         uint32_t const csr = getreg32(BFLB_USB_BASE + USB_OTG_CSR_OFFSET);
         uint32_t const ctl = getreg32(BFLB_USB_BASE + USB_DEV_CTL_OFFSET);
@@ -1585,9 +1674,11 @@ void bl616_dcd_diag_dump(const char *why)
               g_started, g_want_connected, g_int_enabled, g_diag_configured, g_diag_suspended,
               g_started ? speed_name(port_speed()) : "-", (unsigned long)(now - g_diag_last_irq_ms),
               (unsigned long)g_diag_disc_ms, g_diag_disc_while_configured, (unsigned long)diag_cnt.usb_disc_caller);
-    diag_logf("[usbdump] sof_moving=%d sfn_last=0x%04lx changed %lu ms ago wait_timeouts=%lu setup_preempted=%lu\r\n",
+    diag_logf("[usbdump] sof_moving=%d sfn_last=0x%04lx changed %lu ms ago wait_timeouts=%lu setup_preempted=%lu"
+              " reset_end_pending=%d reset_end_at_setup=%lu tusb_speed=%s\r\n",
               g_diag_sfn_moving, (unsigned long)g_diag_sfn_last, (unsigned long)(now - g_diag_sfn_change_ms),
-              (unsigned long)g_wait_timeouts, (unsigned long)g_cx_vdma_preempted);
+              (unsigned long)g_wait_timeouts, (unsigned long)g_cx_vdma_preempted, g_reset_end_pending,
+              (unsigned long)g_reset_end_at_setup, speed_name(tud_speed_get()));
     for (int i = 0; i < EP_COUNT; i++) {
         diag_logf("[usbdump] ep%d in: mps=%u type=%u enable=%d active=%d len=%u buf=%p | out: mps=%u type=%u enable=%d"
                   " active=%d len=%u buf=%p\r\n",
@@ -1683,6 +1774,12 @@ void dcd_int_handler(uint8_t rhport)
     uint32_t status;
     DIAG(g_diag_last_irq_ms = (uint32_t)bflb_mtimer_get_time_ms());
 
+    /* A bus reset's end, if SOFs have resumed (bl616_dcd_poll is the usual
+     * place; no interrupt comes during the host's reset recovery). */
+    if (reset_end_take_due()) {
+        reset_end_report("SOF running");
+    }
+
     /* Variant U: a deferred isochronous zero-length IN whose frame has
      * passed. EP4's input reports alone interrupt every 4 ms; the main loop
      * (bl616_dcd_poll) covers the rest. */
@@ -1715,7 +1812,19 @@ void dcd_int_handler(uint8_t rhport)
                                DCD_SETUP_READ_TIMEOUT_US, "the SETUP read (VDMA_CXFPS1 START)")) {
                 group_int_clear(3, USB_VDMA_CMPLT_CXF);
                 DIAG(diag_usb_setup(setup_buf));
-                dcd_event_setup_received(0, setup_buf, true);
+                if (g_reset_end_pending) {
+                    /* The SETUP came before the reset's end was seen from the
+                     * SOF. The speed is settled by now (variant O measured
+                     * high here): report the END first, then hand TinyUSB the
+                     * SETUP from its task once the END is processed. */
+                    g_reset_end_pending = false;
+                    g_reset_end_at_setup++;
+                    reset_end_report("first SETUP came first");
+                    memcpy(g_held_setup, setup_buf, sizeof(g_held_setup));
+                    usbd_defer_func(reset_end_deliver_setup, NULL, true);
+                } else {
+                    dcd_event_setup_received(0, setup_buf, true);
+                }
             } else {
                 /* The SETUP was not read. Stop the VDMA, empty the control
                  * FIFO and stall EP0: the host retries the request, which
@@ -1810,18 +1919,28 @@ void dcd_int_handler(uint8_t rhport)
             putreg32(regval, BFLB_USB_BASE + USB_DEV_SMT_OFFSET);
 
             ep0_reset_state();
-            tusb_speed_t const speed = port_speed();
-            DIAG(diag_cnt.usb_bus_reset++; g_speed_after_reset_pending = true; g_diag_configured = false;
+            /* The speed read here is the one before the chirp (header
+             * comment): logged, not given to TinyUSB. TinyUSB gets the
+             * reset's START now and its END, with the speed, from
+             * reset_end_report() once SOFs flow again or a SETUP arrives. */
+            DIAG(tusb_speed_t const speed = port_speed();
+                 diag_cnt.usb_bus_reset++; g_speed_after_reset_pending = true; g_diag_configured = false;
                  g_diag_suspended = false; diag_cnt.stream_alt[1] = 0; diag_cnt.stream_alt[2] = 0;
                  ev_push(false, EV_BUS_RESET, 0, (uint16_t)speed, 0);
-                 diag_logf("[usb] t=%lu bus reset, %s speed told to TinyUSB (otg_csr=0x%08lx spd_typ=%lu, dev_ctl=0x%08lx hs_en=%lu force_fs=%lu)\r\n",
+                 diag_logf("[usb] t=%lu bus reset start, speed read now %s (not told to TinyUSB; otg_csr=0x%08lx spd_typ=%lu, dev_ctl=0x%08lx hs_en=%lu force_fs=%lu)\r\n",
                            (unsigned long)bflb_mtimer_get_time_ms(), speed_name(speed),
                            (unsigned long)getreg32(BFLB_USB_BASE + USB_OTG_CSR_OFFSET),
                            (unsigned long)((getreg32(BFLB_USB_BASE + USB_OTG_CSR_OFFSET) & USB_SPD_TYP_HOV_POV_MASK) >> USB_SPD_TYP_HOV_POV_SHIFT),
                            (unsigned long)getreg32(BFLB_USB_BASE + USB_DEV_CTL_OFFSET),
                            (unsigned long)((getreg32(BFLB_USB_BASE + USB_DEV_CTL_OFFSET) & USB_HS_EN_HOV) ? 1u : 0u),
                            (unsigned long)((getreg32(BFLB_USB_BASE + USB_DEV_CTL_OFFSET) & USB_FORCE_FS) ? 1u : 0u)));
-            dcd_event_bus_reset(0, speed, true);
+            g_reset_sfn_last = getreg32(BFLB_USB_BASE + USB_DEV_SFN_OFFSET) & USB_SOFN_MASK;
+            g_reset_sfn_changes = 0;
+            g_reset_end_pending = true;
+            {
+                dcd_event_t const ev = { .rhport = 0, .event_id = DCD_EVENT_BUS_RESET_START };
+                dcd_event_handler(&ev, true);
+            }
         }
     }
 

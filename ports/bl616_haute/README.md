@@ -104,12 +104,26 @@ Flash). The debug build presents the same device plus the log report.
   setup; the USB PHY needs none) and `gpio_init_output()` refuses unbonded
   pins. LED: GPIO27 and GPIO28, active low. Button: GPIO2, active low; held
   while plugging in, it enters the ROM USB bootloader.
-- **Full-speed USB.** The controller can do high speed, but the port forces full
-  speed (`kUsbSpeed`, DEV_CTL `FORCE_FS`), as the Pico runs. A real DualSense
-  is a high-speed device.
-  At high speed the bus reset interrupt arrives before the chirp, so TinyUSB was
-  told full speed while the bus ran high speed; it then sized the mic's packets
-  for 4 ms frames and asserted when the mic stream opened.
+- **High-speed USB, speed told at the reset's end.** The port enumerates at
+  high speed, as a real DualSense and the Alef do (`kUsbSpeed` in
+  `port_bl616.cpp` and `BOARD_TUD_MAX_SPEED` in `CMakeLists.txt`, which must
+  agree; DEV_CTL `FORCE_FS` is set only for full speed). The bus reset
+  interrupt arrives before the high-speed chirp: the variant O log read full
+  speed at the reset and high speed at the first SETUP. Variants M-Q gave
+  TinyUSB the speed read at the interrupt, full, while the bus ran high
+  speed; TinyUSB then sized the mic's packets for 4 ms frames against the
+  1 ms descriptor and asserted when the mic stream opened, so variants R to
+  W ran at full speed instead. `dcd_bl616.c` now reports the reset in two
+  edges: `DCD_EVENT_BUS_RESET_START` at the interrupt and
+  `DCD_EVENT_BUS_RESET_END`, with the speed read then, once the SOF frame
+  number has changed twice (the host's 10 ms reset recovery leaves room for
+  it before the first SETUP). A SETUP that comes first gets the END reported
+  before it and is handed to TinyUSB only after TinyUSB has processed the
+  END. Bouffalo's own stack also reads the speed late (CherryUSB takes it at
+  GET_DESCRIPTOR). The debug log shows each reset's `bus reset end (...)`
+  line with the speed told to TinyUSB, and the mic's open line shows TinyUSB's
+  and the port's speed with the packet size against the mps. High speed on
+  this port has not been run on hardware.
 - **USB after Bluetooth.** USB starts only once Bluetooth is up, with the USB
   clock recovered first; starting it earlier lost the port mid-init on this
   board.
