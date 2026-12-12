@@ -27,6 +27,7 @@ set(FLASHER_BOARD "haute" CACHE STRING "board the EXE is for: haute or alef")
 set(FLASHER_IMAGE "" CACHE FILEPATH "merged production image to embed")
 set(FLASHER_FW_VERSION "dev" CACHE STRING "firmware version shown by the wizard")
 set(FLASHER_FW_COMMIT "unknown" CACHE STRING "source commit shown by the wizard")
+set(FLASHER_FW_BUILD "production build" CACHE STRING "kind of image embedded, shown by the wizard")
 
 if(FLASHER_BOARD STREQUAL "haute")
     set(FLASHER_PRODUCT "Haute42 Adapter 4DS")
