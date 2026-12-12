@@ -24,7 +24,7 @@
 namespace flasher::bl616 {
 
 // Every command this program can send. Anything else (eFuse 0x40-0x43 and
-// 0x80/0x81, chip erase 0x3C, reset, clock set, image load) is refused by
+// 0x80/0x81, chip erase 0x3C, clock set, image load) is refused by
 // build_frame(), so no code path can emit it by mistake.
 enum Cmd : uint8_t {
     kGetBootInfo = 0x10,
@@ -36,6 +36,7 @@ enum Cmd : uint8_t {
     kFlashWriteCheck = 0x3A,
     kFlashSetPara = 0x3B,
     kMemoryWrite = 0x50,  // ONLY the ROM's ISP-timeout word on A0 (see below)
+    kReset = 0x21,        // no payload: the chip restarts and boots what is in flash
 };
 
 // The one RAM word the ROM's ISP timeout lives in on BL616 A0, and the value
