@@ -88,7 +88,18 @@ add_executable(ds5-bridge
         src/config.cpp
         src/cmd.cpp
         src/state_mgr.cpp
+        src/speaker_resample.cpp
+        src/haptics_resample.cpp
+        # Platform abstraction layer; the ESP32-S31 and BL616 targets select
+        # their own backends instead (see ports/).
+        src/port/pico/port_pico.cpp
 )
+
+target_include_directories(ds5-bridge PRIVATE src)
+
+# Portable spelling of the firmware version string; the ESP32-S31 and BL616
+# builds define this directly since they have no pico-sdk program metadata.
+target_compile_definitions(ds5-bridge PRIVATE DS5_FIRMWARE_VERSION=PICO_PROGRAM_VERSION_STRING)
 
 if (ENABLE_BATT_LED)
         target_sources(ds5-bridge PRIVATE src/battery_led.cpp)

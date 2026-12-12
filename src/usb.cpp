@@ -2,9 +2,38 @@
 // Created by awalol on 2026/3/4.
 //
 
+#include "port/port.h"
 #include "tusb.h"
-#include "bsp/board_api.h"
 #include "config.h"
+#include "usb.h"
+
+#if defined(PORT_ONDIE_BT_CONTROLLER)
+static uint32_t usb_reconnect_at_ms = 0; // pending tud_connect(); 0 = none
+#endif
+
+// Take the device off the bus and back on, 150 ms apart (the 0xf6 0x03
+// command, cmd.cpp).
+void usb_reconnect() {
+    tud_disconnect();
+#if defined(PORT_ONDIE_BT_CONTROLLER)
+    // Reconnect from the main loop instead of sleeping here: a 150 ms sleep in
+    // a callback stalls the Bluetooth pump on these targets long enough to
+    // overflow the HCI receive ring.
+    usb_reconnect_at_ms = port::now_ms() + 150;
+    if (usb_reconnect_at_ms == 0) usb_reconnect_at_ms = 1;
+#else
+    port::delay_ms(150);
+    tud_connect();
+#endif
+}
+
+#if defined(PORT_ONDIE_BT_CONTROLLER)
+void usb_reconnect_task() {
+    if (usb_reconnect_at_ms == 0 || port::now_ms() < usb_reconnect_at_ms) return;
+    usb_reconnect_at_ms = 0;
+    tud_connect();
+}
+#endif
 
 uint8_t mute[2]; // 0: SPEAKER(0x02) 1: MIC(0x05)
 float volume[2] = {-100.0f,0.0f}; // 0: SPEAKER(0x02) 1: MIC(0x05)

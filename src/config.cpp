@@ -8,28 +8,23 @@
 #include <cstring>
 
 #include "utils.h"
-#include "hardware/flash.h"
-#include "hardware/sync.h"
-#include "pico/cyw43_arch.h"
+#include "port/port.h"
 
 constexpr uint32_t CONFIG_MAGIC = 0x66ccff00;
 constexpr uint16_t CONFIG_VERSION = 1;
-constexpr uint32_t CONFIG_FLASH_OFFSET = PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE;
 static Config config{};
 bool is_dse = false;
 
 // 编译期保护
 // 判断Config结构体是否能放进flash 256bytes
-static_assert(sizeof(Config) <= FLASH_PAGE_SIZE);
-// 配置区起始地址必须按 flash sector 对齐。
-static_assert(CONFIG_FLASH_OFFSET % FLASH_SECTOR_SIZE == 0);
+static_assert(sizeof(Config) <= port::kConfigStoragePageSize);
 
 uint32_t calc_config_crc(const Config &con) {
     return crc32(reinterpret_cast<const uint8_t *>(&con.body), sizeof(Config_body));
 }
 
 const Config *flash_config() {
-    return reinterpret_cast<const Config *>(XIP_BASE + CONFIG_FLASH_OFFSET);
+    return static_cast<const Config *>(port::config_storage_read());
 }
 
 void config_valid() {
@@ -93,14 +88,11 @@ void config_load() {
 
 bool config_save() {
     config.crc32 = calc_config_crc(config);
-    alignas(4) uint8_t page[FLASH_PAGE_SIZE];
-    memset(page, 0xff, sizeof(page));
-    memcpy(page, &config, sizeof(Config));
 
-    const uint32_t interrupts = save_and_disable_interrupts();
-    flash_range_erase(CONFIG_FLASH_OFFSET, FLASH_SECTOR_SIZE);
-    flash_range_program(CONFIG_FLASH_OFFSET, page, sizeof(page));
-    restore_interrupts(interrupts);
+    if (!port::config_storage_write(&config, sizeof(Config))) {
+        printf("[Config] config_save storage write failed\n");
+        return false;
+    }
 
     Config verify{};
     memcpy(&verify, flash_config(), sizeof(verify));
@@ -121,11 +113,7 @@ void set_config(const uint8_t *new_config, const uint16_t len) {
     const auto copy_len = len < sizeof(Config_body) ? len : sizeof(Config_body);
     memcpy(&config.body, new_config, copy_len);
     config_valid();
-    if (config.body.disable_pico_led) {
-        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false);
-    }else {
-        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);
-    }
+    port::led_set(!config.body.disable_pico_led);
 }
 
 void set_config(const Config_body &new_config) {

@@ -1,0 +1,103 @@
+// Application entry for the BL616 Haute target, called from main_bl616.c.
+//
+// The shared firmware keeps a conventional int main() (src/main.cpp) that runs
+// the USB/BT service loop and never returns. The SDK's startup calls main()
+// before any scheduler exists, while the Bluetooth controller library needs
+// FreeRTOS running, so the SDK's main() lands here: bring the board up, run the
+// C++ constructors, start FreeRTOS, and give the shared main() a task of its
+// own. The build renames the shared one to ds5_shared_main (CMakeLists.txt)
+// rather than touching it.
+
+#include <cstdio>
+
+extern "C" {
+#include "board.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "rfparam_adapter.h"
+}
+
+extern int ds5_shared_main();
+extern "C" void bl616_dcd_start(void); // src/port/bl616/dcd_bl616.c
+
+// The SDK links with -nostartfiles, so crtbegin's __dso_handle (the key
+// __cxa_atexit files static destructors under) is absent. Destructors never
+// run on this firmware; the symbol only has to exist.
+extern "C" {
+void *__dso_handle = &__dso_handle;
+}
+
+// The main loop's priority. The audio worker runs one above it (variant S,
+// port_bl616.cpp launch_worker), blocks when it has no work, and waits for a
+// main-loop pass between items (variant T, worker_sched_bl616.h); the Bluetooth
+// controller (configMAX_PRIORITIES - 1) and the timer service run above both
+// and preempt.
+extern "C" const UBaseType_t g_ds5_main_task_priority = 4;
+
+namespace {
+constexpr uint32_t kMainStackWords = 4096; // 16 KB: BTstack callbacks run on it
+StackType_t g_main_stack[kMainStackWords];
+StaticTask_t g_main_tcb;
+
+void main_task(void *) {
+    ds5_shared_main();
+    vTaskDelete(nullptr); // not expected to return
+}
+
+// The SDK's startup (start.S: SystemInit, start_load, main) copies .data and
+// clears .bss but never runs the C++ constructors the linker script collects
+// in .preinit_array/.init_array. The shared firmware has non-trivial globals
+// (the WDL resampler, std containers, the iostream objects), so run them here,
+// after board_init() has set up the heap some of them allocate from.
+extern "C" {
+extern void (*__preinit_array_start[])(void);
+extern void (*__preinit_array_end[])(void);
+extern void (*__init_array_start[])(void);
+extern void (*__init_array_end[])(void);
+}
+
+void run_constructors() {
+    for (auto *f = __preinit_array_start; f != __preinit_array_end; ++f) (*f)();
+    for (auto *f = __init_array_start; f != __init_array_end; ++f) (*f)();
+}
+} // namespace
+
+// Called from the Bluetooth transport, on the main task, once BTstack is up:
+// the point at which this board's USB controller can be started (it lost the
+// port when started before Bluetooth init).
+extern "C" void ds5_bl616_bt_ready(void) {
+    bl616_dcd_start();
+}
+
+extern "C" void vApplicationMallocFailedHook(void) {
+    printf("[BL616] malloc failed\r\n");
+}
+
+extern "C" void vApplicationStackOverflowHook(TaskHandle_t, char *name) {
+    printf("[BL616] stack overflow in task %s\r\n", name);
+    while (true) {
+    }
+}
+
+extern "C" int ds5_bl616_entry(void) {
+    board_init();
+    printf("\r\n[BL616] DS5Dongle for Haute Adapter 4DS, build " DS5_FIRMWARE_VERSION "\r\n");
+    run_constructors();
+
+    // RF calibration, before the scheduler and before the controller starts,
+    // as Bouffalo's own Bluetooth bring-up orders it.
+    const int rf_rc = rfparam_init(0, nullptr, 0);
+    printf("[BL616] rfparam_init rc=%d\r\n", rf_rc);
+    if (rf_rc != 0) {
+        // Without RF calibration the radio is unusable. Start nothing else, but
+        // keep the scheduler running.
+        printf("[BL616] RF init failed; Bluetooth not started\r\n");
+    } else {
+        xTaskCreateStatic(main_task, "ds5_main", kMainStackWords, nullptr,
+                          g_ds5_main_task_priority, g_main_stack, &g_main_tcb);
+    }
+
+    vTaskStartScheduler();
+    while (true) {
+    }
+}

@@ -5,6 +5,14 @@
 #ifndef DS5_BRIDGE_USB_H
 #define DS5_BRIDGE_USB_H
 
+#include <cstdint>
+#include "port/port_platform.h"
+
+void usb_reconnect();
+#if defined(PORT_ONDIE_BT_CONTROLLER)
+void usb_reconnect_task(); // main loop: completes a usb_reconnect() once its 150 ms gap has passed
+#endif
+
 extern uint8_t mute[2]; // 0: SPEAKER(0x02) 1: MIC(0x05)
 extern float volume[2]; // 0: SPEAKER(0x02) 1: MIC(0x05)
 

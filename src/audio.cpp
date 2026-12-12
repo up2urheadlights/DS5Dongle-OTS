@@ -2,17 +2,17 @@
 // Created by awalol on 2026/3/5.
 //
 
+#include "port/port.h"
 #include "audio.h"
 #include "bt.h"
-#include "resample.h"
+#include "haptics_resample.h"
+#include "speaker_resample.h"
 #include "tusb.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include "opus.h"
 #include "utils.h"
-#include "pico/multicore.h"
-#include "pico/util/queue.h"
 #include "config.h"
 #include "state_mgr.h"
 #include "usb.h"
@@ -28,14 +28,20 @@
 using std::clamp;
 using std::max;
 
-static WDL_Resampler resampler;
+static HapticsResampler resampler;
+#if defined(PORT_ONDIE_BT_CONTROLLER)
+// One sequence number for every output report on the link (main.cpp; bt.cpp
+// starts it again at 0 on each link). See bt.cpp.
+extern int reportSeqCounter;
+#else
 static uint8_t reportSeqCounter = 0;
+#endif
 static uint8_t packetCounter = 0;
 static bool plug_headset = false;
 alignas(8) static uint32_t audio_core1_stack[8192];
-queue_t audio_fifo;
+port::Queue audio_fifo;
 static uint8_t opus_buf[200];
-critical_section_t opus_cs;
+port::CriticalSection opus_cs;
 
 struct audio_raw_element {
     float data[512 * 2];
@@ -59,8 +65,9 @@ void audio_loop() {
     static float audio_buf[512 * 2];
     static uint audio_buf_pos = 0;
     // 2. 从4ch中提取ch3/ch4，转换为float输入重采样器
-    WDL_ResampleSample *in_buf;
-    int nframes = resampler.ResamplePrepare(frames, OUTPUT_CHANNELS, &in_buf);
+    // The haptics channels of this read, for the resampler.
+    static float in_buf[sizeof(raw) / (INPUT_CHANNELS * sizeof(int16_t)) * OUTPUT_CHANNELS];
+    const int nframes = frames;
 
     const float audio_gain = mute[0] ? 0.0f : powf(10.0f, get_config().speaker_volume / 20.0f);
     const float haptics_gain = get_config().haptics_gain;
@@ -71,24 +78,22 @@ void audio_loop() {
         if (audio_buf_pos == 512 * 2) {
             static audio_raw_element element{};
             memcpy(element.data, audio_buf, 512 * 2 * 4);
-            if (queue_is_full(&audio_fifo)) {
-                queue_try_remove(&audio_fifo,NULL);
+            if (audio_fifo.is_full()) {
+                audio_fifo.try_remove(NULL);
             }
-            if (!queue_try_add(&audio_fifo, &element)) {
+            if (!audio_fifo.try_add(&element)) {
                 printf("[Audio] Warning: audio_fifo add failed\n");
             }
             audio_buf_pos = 0;
         }
 #endif
-        in_buf[i * 2] = static_cast<WDL_ResampleSample>(clamp(raw[i * INPUT_CHANNELS + 2] / 32768.0f * haptics_gain,
-                                                              -1.0f, 1.0f));
-        in_buf[i * 2 + 1] = static_cast<WDL_ResampleSample>(clamp(raw[i * INPUT_CHANNELS + 3] / 32768.0f * haptics_gain,
-                                                                  -1.0f, 1.0f));
+        in_buf[i * 2] = clamp(raw[i * INPUT_CHANNELS + 2] / 32768.0f * haptics_gain, -1.0f, 1.0f);
+        in_buf[i * 2 + 1] = clamp(raw[i * INPUT_CHANNELS + 3] / 32768.0f * haptics_gain, -1.0f, 1.0f);
     }
 
     // 3. 48kHz -> 3kHz 重采样
-    static WDL_ResampleSample out_buf[SAMPLE_SIZE]; // 64 floats = 32帧 × 2ch
-    const int out_frames = resampler.ResampleOut(out_buf, nframes, nframes / 4, OUTPUT_CHANNELS);
+    static float out_buf[SAMPLE_SIZE]; // 64 floats = 32帧 × 2ch
+    const int out_frames = haptics_resample_process(resampler, in_buf, nframes, out_buf, nframes / 4);
 
     static int8_t haptic_buf[SAMPLE_SIZE];
     static int haptic_buf_pos = 0;
@@ -132,9 +137,9 @@ void audio_loop() {
         // L Headset R Speaker: 0x15
         // Headset: 0x16
         pkt[143] = 200;
-        critical_section_enter_blocking(&opus_cs);
+        opus_cs.enter();
         memcpy(pkt + 144, opus_buf, 200);
-        critical_section_exit(&opus_cs);
+        opus_cs.exit();
 #endif
 
         bt_write(pkt, sizeof(pkt));
@@ -143,19 +148,19 @@ void audio_loop() {
 }
 
 void audio_init() {
-    resampler.SetMode(true, 0, false);
-    resampler.SetRates(48000, 3000);
-    resampler.SetFeedMode(true);
-    resampler.Prealloc(2, 24, 6);
+    // 48 kHz -> 3 kHz, the input frame on every sixteenth position: what
+    // WDL_Resampler gave in linear-interpolation mode (SetMode(true, 0, false))
+    // with no filter. See haptics_resample.h.
+    haptics_resample_init(resampler);
  #if !DISABLE_SPEAKER_PROC
-    queue_init(&audio_fifo, sizeof(audio_raw_element), 2);
-    critical_section_init(&opus_cs);
-    multicore_launch_core1_with_stack(core1_entry, audio_core1_stack, sizeof(audio_core1_stack));
+    audio_fifo.init(sizeof(audio_raw_element), 2);
+    opus_cs.init();
+    port::launch_worker(core1_entry, audio_core1_stack, sizeof(audio_core1_stack));
 #endif
 }
 
 static OpusEncoder *encoder;
-static WDL_Resampler resampler_audio;
+static SpeakerResampler resampler_audio;
 
 void core1_entry() {
     int error = 0;
@@ -168,27 +173,26 @@ void core1_entry() {
     opus_encoder_ctl(encoder,OPUS_SET_BITRATE(200 * 8 * 100));
     opus_encoder_ctl(encoder,OPUS_SET_VBR(false));
     opus_encoder_ctl(encoder,OPUS_SET_COMPLEXITY(0)); // max 4
-    resampler_audio.SetMode(true, 0, false);
-    resampler_audio.SetRates(51200, 48000);
-    resampler_audio.SetFeedMode(true);
-    resampler_audio.Prealloc(2, 512, 480);
+    speaker_resample_init(resampler_audio);
 
     while (true) {
         static audio_raw_element audio_element{};
-        queue_remove_blocking(&audio_fifo, &audio_element);
+        audio_fifo.remove_blocking(&audio_element);
         // 将 512 frames 重采样成 480 frames 以解决噪音问题。感谢 @Junhoo
-        WDL_ResampleSample *in_buf;
-        int nframes = resampler_audio.ResamplePrepare(512, 2, &in_buf);
-        for (int i = 0; i < nframes * 2; i++) {
+        float *in_buf = speaker_resample_input(resampler_audio);
+        for (int i = 0; i < SpeakerResampler::kInFrames * 2; i++) {
             in_buf[i] = audio_element.data[i];
         }
-        static WDL_ResampleSample out_buf[480 * 2];
-        resampler_audio.ResampleOut(out_buf, nframes, 480, 2);
+        static float out_buf[SpeakerResampler::kOutFrames * 2];
+        speaker_resample_process(resampler_audio, out_buf);
 
         static uint8_t out[200];
-        (void) opus_encode_float(encoder, out_buf, 480, out, 200);
-        critical_section_enter_blocking(&opus_cs);
+        // The result is not used, as before; GCC's warn_unused_result ignores a
+        // (void) cast, and the ESP-IDF build treats that warning as an error.
+        const opus_int32 encoded_len = opus_encode_float(encoder, out_buf, 480, out, 200);
+        (void) encoded_len;
+        opus_cs.enter();
         memcpy(opus_buf, out, 200);
-        critical_section_exit(&opus_cs);
+        opus_cs.exit();
     }
 }
