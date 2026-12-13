@@ -47,7 +47,18 @@ void config_valid() {
         printf("[Config] Haptics Gain value is invalid\n");
     }
     if (std::isnan(body->speaker_volume) || body->speaker_volume < -100 || body->speaker_volume > 0) {
+#if defined(PORT_ONDIE_BT_CONTROLLER)
+        // 0 dB, unity. audio_loop() scales the speaker by this, and GET_CUR
+        // reports it to the host as the current level. At -100 dB, upstream's
+        // default here, the speaker carries nothing audible until the host
+        // writes a level, and a host that takes the device's level as its own
+        // never does. Every config that is not a v0.6.0 record lands here:
+        // erased flash, and the record a later firmware leaves in the same
+        // sector (its layout puts a positive float in this field).
+        body->speaker_volume = 0;
+#else
         body->speaker_volume = -100;
+#endif
         printf("[Config] Speaker Volume is invalid\n");
     }
     if (body->inactive_time < 5 || body->inactive_time > 60) {
