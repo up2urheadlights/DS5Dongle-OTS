@@ -73,6 +73,10 @@ static bool audio10_set_req_entity(tusb_control_request_t const *p_request, uint
                         volume[index] = static_cast<float>(*reinterpret_cast<int16_t const *>(pBuff)) / 256;
                         if (entityID == UAC1_ENTITY_SPK_FEATURE_UNIT) {
                             set_volume(100 + volume[index]); // volume[index]: [-100,0]
+#if DS5_BL616_DIAG_LOG
+                            printf("[USB] speaker SET_CUR %d dB -> volume %d\n", static_cast<int>(volume[index]),
+                                   static_cast<int>(100 + volume[index]));
+#endif
                         }
 
                         TU_LOG2("    Set Volume: %d dB of entity: %u\r\n", volume[index], entityID);
@@ -112,7 +116,14 @@ static bool audio10_get_req_entity(uint8_t rhport, tusb_control_request_t const 
                     case AUDIO10_CS_REQ_GET_CUR:
                         TU_LOG2("    Get Volume of entity: %u\r\n", entityID); {
                             if (entityID == UAC1_ENTITY_SPK_FEATURE_UNIT) {
-                                volume[index] = -std::min(static_cast<int>(get_config().speaker_volume),100);
+                                // speaker_volume is 0..100 and the range is -100..0 dB, so 100 is 0 dB.
+                                // This returned -speaker_volume, i.e. -100 dB (the minimum) at full
+                                // volume, which a host that adopts it writes back with SET_CUR as
+                                // VolumeSpeaker 0. Same mapping as release/v0.8.0-ots.
+                                volume[index] = -100.0f + std::min(static_cast<int>(get_config().speaker_volume),100);
+#if DS5_BL616_DIAG_LOG
+                                printf("[USB] speaker GET_CUR -> %d dB\n", static_cast<int>(volume[index]));
+#endif
                             }
                             int16_t vol = volume[index] * 256; // convert to 1/256 dB units
                             return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &vol, sizeof(vol));
