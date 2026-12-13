@@ -388,6 +388,15 @@ void (*g_worker_entry)() = nullptr;
 StaticSemaphore_t g_work_sem_buf, g_pass_sem_buf;
 
 void worker_thunk(void *) {
+    // The worker runs above the main loop, so it starts INSIDE
+    // xTaskCreateStatic(), before launch_worker() has stored its handle. Store
+    // it here first: until it is set, bl616_on_worker() is false, the worker's
+    // idle wait in port::delay_us() spins instead of blocking, and the main
+    // loop never runs again. v0.7.2's core1_entry() reaches that wait at once
+    // (v0.8.0's first sleeps 300 ms, which hid this): Bluetooth was never
+    // polled, so USB never started and no pad could pair, and the watchdog was
+    // never armed, so nothing reset the board either.
+    g_ds5_worker_task = xTaskGetCurrentTaskHandle();
     if (g_worker_entry) g_worker_entry();
     vTaskDelete(nullptr); // entry is not expected to return
 }
