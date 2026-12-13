@@ -969,14 +969,16 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
             printf("[HCI] Encryption change handle=0x%04X status=0x%02X enabled=%u\n", handle, status, enabled);
             if (status == ERROR_CODE_SUCCESS && enabled) {
                 printf("[L2CAP] Open HID channels\n");
+                // Control first; the interrupt channel follows once control is
+                // open (L2CAP_EVENT_CHANNEL_OPENED below). An "else if" here
+                // for the interrupt channel never ran: l2cap_create_channel()
+                // fills in hid_control_cid at once, and this event comes only
+                // once, so the pad waited, opened a control channel of its
+                // own, and dropped the link (reason 0x13).
                 if (new_pair) {
                     if (hid_control_cid == 0) {
                         l2cap_create_channel(l2cap_packet_handler, current_device_addr, PSM_HID_CONTROL, MTU_CONTROL,
                                              &hid_control_cid);
-                    } else if (hid_interrupt_cid == 0) {
-                        l2cap_create_channel(l2cap_packet_handler, current_device_addr, PSM_HID_INTERRUPT,
-                                             MTU_INTERRUPT,
-                                             &hid_interrupt_cid);
                     }
                 }
             }
@@ -1165,6 +1167,16 @@ static void PORT_FAST_FUNC(l2cap_packet_handler)(uint8_t packet_type, uint16_t c
 
                     const auto mtu = l2cap_get_remote_mtu_for_local_cid(hid_control_cid);
                     printf("[L2CAP] Remote Control MTU: %d\n",mtu);
+
+                    if (new_pair) {
+                        printf("[L2CAP] Opening interrupt channel\n");
+                        const uint8_t rc = l2cap_create_channel(l2cap_packet_handler, current_device_addr,
+                                                                PSM_HID_INTERRUPT, MTU_INTERRUPT,
+                                                                &hid_interrupt_cid);
+                        if (rc != ERROR_CODE_SUCCESS) {
+                            printf("[L2CAP] Interrupt channel create failed rc=0x%02X\n", rc);
+                        }
+                    }
                 } else if (psm == PSM_HID_INTERRUPT) {
                     printf("[L2CAP] HID Interrupt opened cid=0x%04X\n", local_cid);
                     hid_interrupt_cid = local_cid;
@@ -1324,6 +1336,30 @@ void PORT_FAST_FUNC(bt_write)(const uint8_t *data, const uint16_t len) {
     }
 }
 
+// Send on the HID control channel, waiting for the controller buffer.
+// The BL616 transport is asynchronous (it supplies can_send_packet_now), so
+// BTstack holds its single outgoing buffer until the transport reports the
+// packet sent, which happens only inside bt_transport_poll(). A second
+// l2cap_send in the same pass therefore fails with BTSTACK_ACL_BUFFERS_FULL;
+// init_feature() sends five requests back to back, and without this wait only
+// the first one (0x09) reached the pad, so the 0x70 reply that brings USB back
+// up never arrived. Same helper as release/v0.8.0-ots (upstream d4af34e).
+static bool control_send_wait(const uint8_t *data, uint16_t len, uint16_t timeout_ms) {
+    if (hid_control_cid == 0) return false;
+
+    const uint32_t start_ms = port::now_ms();
+    do {
+        if (l2cap_can_send_packet_now(hid_control_cid) &&
+            l2cap_send(hid_control_cid, const_cast<uint8_t *>(data), len) == 0) {
+            return true;
+        }
+        port::bt_transport_poll();
+        port::spin_hint();
+    } while (port::now_ms() - start_ms < timeout_ms);
+
+    return false;
+}
+
 vector<uint8_t> get_feature_data(uint8_t reportId, uint16_t len) {
     // 若为0x81则会请求新内容，其他若有旧数据则不进行请求
     auto ret = vector<uint8_t>{};
@@ -1347,7 +1383,9 @@ vector<uint8_t> get_feature_data(uint8_t reportId, uint16_t len) {
 #if defined(DS5_FEATURE_TRACE)
             printf("[%lu] [FEAT] request 0x%02X\n", (unsigned long) port::now_ms(), reportId);
 #endif
-            l2cap_send(hid_control_cid, get_feature, sizeof(get_feature));
+            if (!control_send_wait(get_feature, sizeof(get_feature), 100)) {
+                printf("[L2CAP] Request Get Feature Report 0x%02X failed\n", reportId);
+            }
 #if ENABLE_VERBOSE
             printf("[L2CAP] Requesting Get Feature Report 0x%02X\n", reportId);
 #endif
@@ -1363,7 +1401,9 @@ void set_feature_data(uint8_t reportId, uint8_t *data, uint16_t len) {
         get_feature[1] = reportId;
         memcpy(get_feature + 2, data, len);
         fill_feature_report_checksum(get_feature + 1, len + 1);
-        l2cap_send(hid_control_cid, get_feature, len + 2);
+        if (!control_send_wait(get_feature, len + 2, 100)) {
+            printf("[L2CAP] Set Feature Report 0x%02X failed\n", reportId);
+        }
 #if ENABLE_VERBOSE
         printf("[L2CAP] Requesting Set Feature Report 0x%02X\n", reportId);
         printf_hexdump(get_feature, len + 2);
