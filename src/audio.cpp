@@ -141,31 +141,63 @@ void PORT_FAST_FUNC(audio_loop)() {
     const bool mic_enabled = mic_active && !cfg.disable_mic;
     const bool speaker_enabled = !cfg.disable_speaker;
 
-    // Mic playback: drain decoded mic PCM into the USB IN endpoint
-    static mic_decode_element mic_pb{};
-    if (mic_decode_fifo.try_remove(&mic_pb)) {
-        if (mic_enabled) {
-            // The controller mic is mono, but the USB descriptor presents a 2-channel
-            // mic (matching the real DS5) so Windows doesn't conflict with its cached
-            // DS5 audio format. Pack each mono int16 sample as L/R in one 32-bit word.
-            static uint32_t mic_stereo[MIC_FRAMES];
-            const int mono_samples = mic_pb.len / 2;
-            for (int i = 0; i < mono_samples; i++) {
-                const uint16_t sample = static_cast<uint16_t>(mic_pb.data[i]);
-                mic_stereo[i] = static_cast<uint32_t>(sample) | (static_cast<uint32_t>(sample) << 16);
+    // Mic playback: feed the USB IN FIFO one 1 ms slice (48 stereo frames,
+    // 192 bytes) at a time while it has room, from the decoded mic PCM, and
+    // with silence when no decoded frame is waiting -- v0.8.0's mic drain
+    // (upstream 370032e), taken unchanged in behaviour.
+    //
+    // v0.7.2 wrote a whole decoded frame only when one existed, so until the
+    // controller's first mic frame was decoded, and between frames, the IN
+    // FIFO was empty and TinyUSB armed zero-length transfers. The BL616
+    // driver does not hand those to the controller; it completes them itself
+    // a frame later (dcd_bl616.c, iso_zlp_take_due), and an IN token in that
+    // frame gets whatever the controller sends for an empty isochronous FIFO,
+    // not a packet of samples. Keeping the FIFO fed means the endpoint
+    // carries a full packet every frame from the moment the stream opens, as
+    // it does on v0.8.0.
+    //
+    // The controller mic is mono, but the USB descriptor presents a 2-channel
+    // mic (matching the real DS5) so Windows doesn't conflict with its cached
+    // DS5 audio format: each mono sample goes to both channels.
+    static mic_decode_element active_mic_frame{};
+    static uint32_t active_frame_offset = 0;
+    static bool has_active_frame = false;
+
+    if (mic_enabled) {
+        tu_fifo_t *tx_fifo = tud_audio_get_ep_in_ff();
+        constexpr uint32_t kSliceFrames = 48;
+        constexpr uint16_t kSliceBytes = kSliceFrames * 2 * sizeof(int16_t);
+
+        while (tx_fifo && tu_fifo_remaining(tx_fifo) >= kSliceBytes) {
+            if (!has_active_frame) {
+                if (mic_decode_fifo.try_remove(&active_mic_frame)) {
+                    has_active_frame = true;
+                    active_frame_offset = 0;
+                } else {
+                    // Nothing decoded yet: silence keeps the stream alive.
+                    int16_t silence[kSliceFrames * 2] = {0};
+                    tud_audio_write(silence, sizeof(silence));
+                    break;
+                }
             }
-            const uint16_t stereo_len = (uint16_t) (mono_samples * sizeof(uint32_t));
-            uint16_t written = tud_audio_write(mic_stereo, stereo_len);
-            if (written != stereo_len) {
-                // Gated behind ENABLE_VERBOSE: when the host has not opened the mic
-                // interface (the common case -- most games never do) tud_audio_write
-                // short-writes every frame, so an unconditional log would flood
-                // core0's hot path with the newlib formatting chain.
-#if ENABLE_VERBOSE
-                printf("[Audio] Warning: USB mic FIFO wrote %u/%u bytes\n", written, stereo_len);
-#endif
+
+            int16_t usb_tx_buf[kSliceFrames * 2];
+            const int16_t *src = active_mic_frame.data;
+            const uint32_t total_samples = active_mic_frame.len / sizeof(int16_t);
+            for (uint32_t i = 0; i < kSliceFrames; i++) {
+                const uint32_t src_idx = active_frame_offset + i;
+                const int16_t sample = src_idx < total_samples ? src[src_idx] : 0;
+                usb_tx_buf[i * 2] = sample;
+                usb_tx_buf[i * 2 + 1] = sample;
+            }
+            tud_audio_write(usb_tx_buf, sizeof(usb_tx_buf));
+            active_frame_offset += kSliceFrames;
+            if (active_frame_offset >= total_samples) {
+                has_active_frame = false;
             }
         }
+    } else {
+        has_active_frame = false;
     }
 
     // 1. 读取 USB 音频数据
@@ -296,9 +328,11 @@ void audio_init() {
     // with no filter. See haptics_resample.h.
     haptics_resample_init(resampler);
     // Mic queues are read from audio_loop on core0 every iteration, so they
-    // must exist regardless of the speaker-proc build flag.
-    mic_fifo.init(sizeof(mic_element), 2);
-    mic_decode_fifo.init(sizeof(mic_decode_element), 2);
+    // must exist regardless of the speaker-proc build flag. Eight deep (80 ms
+    // of mic audio), as in v0.8.0 (upstream 370032e), so a burst of frames
+    // from the controller is not dropped while the 1 ms slices drain.
+    mic_fifo.init(sizeof(mic_element), 8);
+    mic_decode_fifo.init(sizeof(mic_decode_element), 8);
 #if !DISABLE_SPEAKER_PROC
     audio_fifo.init(sizeof(audio_raw_element), 2);
     opus_cs.init();
