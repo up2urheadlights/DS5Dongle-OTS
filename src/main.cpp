@@ -10,6 +10,7 @@
 #include "utils.h"
 #include "resample.h"
 #include "audio.h"
+#include "usb.h"
 #include "wake.h"
 #ifdef ENABLE_WAKE_HID
 #include "ps_shortcut.h"
@@ -330,6 +331,9 @@ int main() {
 #endif
         port::bt_transport_poll();
         bt_task();
+#if defined(PORT_ONDIE_BT_CONTROLLER)
+        usb_attach_task();
+#endif
         tud_task();
         wake_task();
         audio_loop();

@@ -400,6 +400,74 @@ void board_init_after_tusb() {
     usb_log_speed();
 }
 
+namespace {
+// The OTG_HS core (TinyUSB's dwc2_esp32.h table), for the registers the
+// reattach and the trace touch directly.
+constexpr uintptr_t kOtgHsBase = 0x20300000UL;
+volatile uint32_t &otg_reg(uintptr_t offset) {
+    return *reinterpret_cast<volatile uint32_t *>(kOtgHsBase + offset);
+}
+constexpr uintptr_t kGahbcfg = 0x008; // bit 0 GINT: the core's interrupt output
+constexpr uintptr_t kDctl = 0x804;    // bit 1 SftDiscon: set by tud_disconnect()
+} // namespace
+
+namespace {
+// The system-level reset of the UTMI PHY and the OTG controller, as at boot:
+// usb_del_phy() turns their clocks off, usb_new_phy() (board_init()) turns them
+// on and pulses the PHY and controller resets (usb_utmi_hal_init()). Needs no
+// USB clock, unlike the core's own soft reset.
+void usb_phy_controller_reset() {
+    if (g_usb_phy) {
+        usb_del_phy(g_usb_phy);
+        g_usb_phy = nullptr;
+    }
+    board_init();
+}
+} // namespace
+
+// MEASURED on the Alef with v0.8.0-ots.2: after a Reconnect USB from the config
+// tool the device left the bus and did not come back. That is tud_disconnect()
+// of an enumerated device and tud_connect() 150 ms later, which this release
+// does as well: the config tool's Reconnect USB (cmd.cpp) and, after a
+// controller drop hid the device, the connect when a controller returns
+// (bt.cpp). The boot-time hide of a device that has not yet enumerated,
+// followed by tud_connect() when a controller connects, does work on hardware.
+// What in the controller or PHY blocks the attach was not measured; the trace
+// build of release/v0.8.0-ots (DS5_USB_RECONNECT_TRACE) records it. Linux's dwc2
+// gadget resets the core on every pull-up (dwc2_hsotg_pullup ->
+// dwc2_hsotg_core_init_disconnected); this goes further and replays the
+// bring-up this board boots with.
+//
+// Order matters:
+//  1. Interrupt output off (GAHBCFG.GINT), so the ISR cannot run against a
+//     controller that is being reset. tusb_deinit() frees the ISR and
+//     tusb_init() allocates it again.
+//  2. System reset of PHY and controller. TinyUSB's core soft reset, which
+//     tusb_deinit() runs next, spins with no timeout on bits that need the PHY
+//     clock; after this reset that clock runs whatever state the PHY was in.
+//  3. tusb_deinit(): TinyUSB's device and class state back to nothing. It ends
+//     by stopping the PHY clock and gating HCLK (PCGCCTL), and tusb_init()
+//     would run its first core reset before clearing those bits.
+//  4. System reset again, so tusb_init() finds the controller exactly as at boot.
+//  5. tusb_init(): the core init, then dcd_connect() -- the device attaches.
+//
+// A device that is not soft-disconnected is already on the bus and is left
+// alone: there is nothing to put back, and the reset would re-enumerate it.
+void usb_reattach() {
+    if ((otg_reg(kDctl) & 2u) == 0) return;
+    otg_reg(kGahbcfg) &= ~1u;
+    usb_phy_controller_reset();
+    tusb_deinit(kUsbRhPort);
+    usb_phy_controller_reset();
+    const tusb_rhport_init_t dev_init = {
+        .role = TUSB_ROLE_DEVICE,
+        .speed = static_cast<tusb_speed_t>(kUsbSpeed),
+    };
+    if (!tusb_init(kUsbRhPort, &dev_init)) {
+        printf("[USB] reattach: tusb_init failed\n");
+    }
+}
+
 size_t usb_get_serial(uint16_t *desc_str, size_t max_chars) {
     // Derive a stable serial from the factory MAC, mirroring what TinyUSB's BSP
     // does with the RP2350 unique flash ID.
