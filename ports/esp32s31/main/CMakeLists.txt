@@ -87,6 +87,17 @@ if(DS5_USB_ISO_STATS)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE DS5_USB_ISO_STATS=1)
 endif()
 
+# USB reconnect trace: logs the controller registers through each Reconnect USB
+# (and each switch between the full device and the wake keyboard), first trying
+# the plain tud_connect() and then port::usb_reattach() if the device has not
+# re-mounted (src/usb.cpp), plus the wake module's suspend/resume lines. Off by
+# default; enable with
+#   idf.py --preview -C ports/esp32s31 -DDS5_USB_RECONNECT_TRACE=ON build
+option(DS5_USB_RECONNECT_TRACE "Log the USB disconnect/connect sequence" OFF)
+if(DS5_USB_RECONNECT_TRACE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE DS5_USB_RECONNECT_TRACE=1 WAKE_DEBUG=1)
+endif()
+
 set_source_files_properties("${SRC_DIR}/ram_mem.c" PROPERTIES
     COMPILE_FLAGS "-fno-builtin")
 

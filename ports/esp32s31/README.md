@@ -242,6 +242,17 @@ Each of these silently does the wrong thing rather than failing loudly:
   here; `CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY` is what sets `BT_CTRL_BREDR_ENABLE`.
 - TinyUSB calls back into `main` for descriptors with nothing pointing that way
   in the dependency graph, so `main` needs `WHOLE_ARCHIVE`.
+- **`tud_connect()` after `tud_disconnect()` of an enumerated device left the
+  Alef off the bus.** Seen on v0.8.0-ots.2 with the config tool's Reconnect
+  USB, and with "Wake host on PS press" saved the config tool found nothing
+  even after a replug: such a board boots as the wake keyboard and switches to
+  the full device with the same pair when a controller connects. Which
+  controller or PHY state blocks the
+  attach was not measured. `port::usb_reattach()` (`port_esp32s31.cpp`)
+  replays the boot bring-up instead: PHY and controller reset,
+  `tusb_deinit()`, reset again, `tusb_init()`. Build with
+  `-DDS5_USB_RECONNECT_TRACE=ON` to log the controller registers through each
+  reconnect, the old `tud_connect()` first and the reattach if that fails.
 - **A DualSense that reconnects without rebooting keeps its own lightbar.** After
   a PS-hold that follows a fresh pairing, or when the dongle resets under a running
   controller, the controller keeps its blue connect pulse and flashing player LEDs

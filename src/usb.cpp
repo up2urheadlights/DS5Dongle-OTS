@@ -4,6 +4,7 @@
 
 #include "port/port.h"
 #include <algorithm>
+#include <cstdio>
 
 #include "bt.h"
 #include "tusb.h"
@@ -18,12 +19,71 @@ bool usb_keyboard_only = false;
 // True from deliberate USB disconnect until remount, preventing reports to stale HID interfaces.
 bool usb_reconfiguring = false;
 #if defined(PORT_ONDIE_BT_CONTROLLER)
-static uint32_t usb_reconnect_at_ms = 0; // pending tud_connect(); 0 = none
+static uint32_t usb_reconnect_at_ms = 0; // pending port::usb_reattach(); 0 = none
+#endif
+
+#if defined(DS5_USB_RECONNECT_TRACE)
+// Trace builds (ESP32-S31): the reconnect first tries the plain tud_connect()
+// the firmware used before, logging the controller registers while it waits;
+// if the device has not re-mounted 2.5 s later it falls back to
+// port::usb_reattach() and logs that too. So one run shows both whether the
+// plain connect fails and whether the reattach recovers. Production builds go
+// straight to port::usb_reattach().
+static uint8_t trace_stage = 0;  // 0 idle, 1 plain tud_connect(), 2 after usb_reattach()
+static uint32_t trace_t0 = 0;
+static uint8_t trace_sample = 0;
+static constexpr uint32_t kTraceSampleMs[] = {5, 20, 50, 100, 250, 500, 1000, 2000, 4000};
+static constexpr uint32_t kTracePlainGiveUpMs = 2500;
+static constexpr uint32_t kTraceReattachGiveUpMs = 5000;
+
+static void trace_begin(uint8_t stage) {
+    trace_stage = stage;
+    trace_t0 = port::now_ms();
+    trace_sample = 0;
+}
+
+static void usb_reconnect_trace_task() {
+    if (trace_stage == 0) return;
+    const uint32_t dt = port::now_ms() - trace_t0;
+    const char *what = trace_stage == 1 ? "plain tud_connect" : "usb_reattach";
+    if (!usb_reconfiguring) {
+        printf("[%lu] [USBRC] mounted %lu ms after %s\n", (unsigned long) port::now_ms(), (unsigned long) dt, what);
+        port::usb_trace_regs("mounted");
+        trace_stage = 0;
+        return;
+    }
+    if (trace_sample < sizeof(kTraceSampleMs) / sizeof(kTraceSampleMs[0]) && dt >= kTraceSampleMs[trace_sample]) {
+        char label[48];
+        snprintf(label, sizeof(label), "+%lu ms after %s", (unsigned long) kTraceSampleMs[trace_sample], what);
+        port::usb_trace_regs(label);
+        trace_sample++;
+    }
+    if (trace_stage == 1 && dt >= kTracePlainGiveUpMs) {
+        printf("[%lu] [USBRC] not mounted %lu ms after plain tud_connect -> usb_reattach()\n",
+               (unsigned long) port::now_ms(), (unsigned long) dt);
+        tud_disconnect(); // usb_reattach() only acts on a soft-disconnected device
+        port::usb_reattach();
+        port::usb_trace_regs("right after usb_reattach");
+        trace_begin(2);
+    } else if (trace_stage == 2 && dt >= kTraceReattachGiveUpMs) {
+        printf("[%lu] [USBRC] not mounted %lu ms after usb_reattach; giving up the trace\n",
+               (unsigned long) port::now_ms(), (unsigned long) dt);
+        port::usb_trace_regs("gave up");
+        trace_stage = 0;
+    }
+}
 #endif
 
 uint8_t usb_keyboard_instance() { return usb_keyboard_only ? 0 : 1; }
 
 void usb_reconnect(bool keyboard_only) {
+#if defined(DS5_USB_RECONNECT_TRACE)
+    printf("[%lu] [USBRC] usb_reconnect(keyboard_only %d): was keyboard_only %d, mounted %d, suspended %d\n",
+           (unsigned long) port::now_ms(), keyboard_only ? 1 : 0, usb_keyboard_only ? 1 : 0, tud_mounted() ? 1 : 0,
+           tud_suspended() ? 1 : 0);
+    port::usb_trace_regs("before tud_disconnect");
+    trace_stage = 0;
+#endif
     wake_note_usb_reconnect();
     tud_disconnect();
     usb_keyboard_only = keyboard_only;
@@ -46,9 +106,19 @@ void usb_reconnect(bool keyboard_only) {
 
 #if defined(PORT_ONDIE_BT_CONTROLLER)
 void usb_reconnect_task() {
+#if defined(DS5_USB_RECONNECT_TRACE)
+    usb_reconnect_trace_task();
+#endif
     if (usb_reconnect_at_ms == 0 || port::now_ms() < usb_reconnect_at_ms) return;
     usb_reconnect_at_ms = 0;
+#if defined(DS5_USB_RECONNECT_TRACE)
+    port::usb_trace_regs("reconnect gap over");
     tud_connect();
+    trace_begin(1);
+#else
+    // Not tud_connect(): see port::usb_reattach() (port_usb.h).
+    port::usb_reattach();
+#endif
 }
 #endif
 
