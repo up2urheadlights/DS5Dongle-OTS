@@ -371,6 +371,10 @@ void board_init() {
 
 void board_init_after_tusb() {}
 
+// The BL616 driver's connect clears the PHY's UNPLUG bit (dcd_bl616.c); its
+// reconnect is unchanged.
+void usb_reattach() { tud_connect(); }
+
 size_t usb_get_serial(uint16_t *desc_str, size_t max_chars) {
     // The flash's unique ID, as TinyUSB's BSP does on the RP2350.
     uint8_t id[8] = {};

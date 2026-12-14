@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "alef_image.h"
+#include "backup_files.h"
 #include "check.h"
 #include "esp_protocol.h"
 #include "hash.h"
@@ -440,6 +441,39 @@ void test_sessions() {
     }
 }
 
+// The settings reset: a 4 KB file of 0xFF named alef-reset-settings-at-0x410000.bin,
+// dropped on the flasher, is restored like any backup file. It erases the config
+// partition (the firmware then loads its defaults: Wake off) and leaves the
+// pairings, the firmware and everything else as they were.
+void test_settings_reset_file() {
+    std::wstring stem;
+    uint32_t addr = 0;
+    CHECK(parse_backup_file_name(L"alef-reset-settings-at-0x410000.bin", stem, addr));
+    CHECK(stem == L"alef-reset-settings" && addr == layout::kConfig);
+
+    NullReporter rep;
+    const auto board = make_alef_board();
+    std::string why;
+    CHECK(board->restore_allowed(layout::kConfig, layout::kConfigSize, why));
+
+    const auto original = old_flash();
+    SimulatedEspRom sim(original, EspSimOptions{});
+    auto dev = board->connect(sim, rep);
+    const std::vector<BackupRegion> reset = {
+        {{"settings reset", layout::kConfig, layout::kConfig + layout::kConfigSize},
+         std::vector<uint8_t>(layout::kConfigSize, 0xFF)}};
+    CHECK(all_ok(restore_backup(*board, *dev, reset, rep)));
+    CHECK(sim.touched_begin() == layout::kConfig && sim.touched_end() == layout::kConfig + layout::kConfigSize);
+    CHECK(std::all_of(sim.flash().begin() + layout::kConfig, sim.flash().begin() + layout::kConfig + layout::kConfigSize,
+                      [](uint8_t b) { return b == 0xFF; }));
+    CHECK(std::equal(original.begin(), original.begin() + layout::kConfig, sim.flash().begin()));
+    CHECK(std::equal(original.begin() + layout::kConfig + layout::kConfigSize, original.end(),
+                     sim.flash().begin() + layout::kConfig + layout::kConfigSize));
+    dev->finish(rep);
+    CHECK(sim.app_starts() == 1);
+    CHECK(sim.unknown_commands() == 0 && sim.bad_frames() == 0 && sim.refused_commands_seen() == 0);
+}
+
 }  // namespace
 
 void run_alef_tests() {
@@ -448,6 +482,7 @@ void run_alef_tests() {
     run("alef: replies, security info, MD5", test_replies);
     run("alef: image checks", test_image_checks);
     run("alef: sessions", test_sessions);
+    run("alef: settings reset file", test_settings_reset_file);
 }
 
 }  // namespace flasher::test
