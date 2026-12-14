@@ -170,6 +170,20 @@ static constexpr uint8_t ep_interval(const unsigned period_ms) {
 // Shared keyboard interface; only the interface number varies between modes.
 #define WAKE_KEYBOARD_DESCRIPTOR(itf) \
     TUD_HID_DESCRIPTOR(itf, 0, HID_ITF_PROTOCOL_KEYBOARD, 45, 0x87, 8, ep_interval(10))
+
+// The IN endpoint of the consumer-control interface and of the sleep
+// descriptor's System Control interface. ESP32-S31: the OTG_HS core has TX
+// FIFOs for IN endpoints 1-7 only (ESP-IDF's usb_dwc_struct.h for the S31:
+// dieptxfi_regs[7], 0x104-0x11C, with 0x120 on reserved), and TinyUSB's dwc2
+// driver gives IN endpoint n TX FIFO n (edpt_activate(), dfifo_alloc()), so an
+// IN EP8 there has no FIFO behind it. IN EP3 is free: OUT EP3 is the
+// controller's output, and IN and OUT endpoints are separate on dwc2;
+// 0x85/0x86 stay for CDC.
+#if defined(PORT_PLATFORM_ESP32S31)
+#define EP_CONSUMER_IN 0x83
+#else
+#define EP_CONSUMER_IN 0x88
+#endif
 // Consumer Control part of desc_hid_report_consumer, without the mouse.
 constexpr uint16_t CONSUMER_REPORT_DESC_LEN = 25;
 // Touchpad mouse collection appended after it (Report ID 3).
@@ -453,7 +467,8 @@ uint8_t descriptor_configuration[] = {
 
     // --- INTERFACE DESCRIPTOR (HID Consumer Control) ---
     // Not a boot device, so subclass/protocol are 0 (unlike the keyboard above).
-    // EP IN 0x88 (0x87 is the keyboard, 0x85/0x86 go to CDC when ENABLE_SERIAL).
+    // EP IN EP_CONSUMER_IN: 0x88, or 0x83 on ESP32-S31 (0x87 is the keyboard,
+    // 0x85/0x86 go to CDC when ENABLE_SERIAL).
     0x09, // bLength
     0x04, // bDescriptorType (INTERFACE)
     ITF_NUM_HID_CONSUMER, // bInterfaceNumber
@@ -473,10 +488,10 @@ uint8_t descriptor_configuration[] = {
     0x22, // bDescriptorType: Report
     0x19, 0x00, // wDescriptorLength: 25, or 88 with the touchpad mouse (patched at runtime)
 
-    // Endpoint Descriptor (HID IN: EP8)
+    // Endpoint Descriptor (HID IN: EP8, EP3 on ESP32-S31)
     0x07, // bLength
     0x05, // bDescriptorType (ENDPOINT)
-    0x88, // bEndpointAddress: IN EP8
+    EP_CONSUMER_IN, // bEndpointAddress
     0x03, // bmAttributes: Interrupt
     0x08, 0x00, // wMaxPacketSize: 8 (2-byte usage, padded; mouse report is 6 bytes)
     ep_interval(10), // bInterval: 10 ms (8 ms at high speed), or 1 ms with the touchpad mouse (patched at runtime)
@@ -519,10 +534,10 @@ static uint8_t const descriptor_keyboard_sleep[] = {
     0x22, // bDescriptorType: Report
     0x1F, 0x00, // wDescriptorLength: 31 (sizeof desc_hid_report_system_control)
 
-    // Endpoint Descriptor (HID IN: EP8)
+    // Endpoint Descriptor (HID IN: EP8, EP3 on ESP32-S31)
     0x07, // bLength
     0x05, // bDescriptorType (ENDPOINT)
-    0x88, // bEndpointAddress: IN EP8
+    EP_CONSUMER_IN, // bEndpointAddress
     0x03, // bmAttributes: Interrupt
     0x08, 0x00, // wMaxPacketSize: 8
     ep_interval(10), // bInterval: 10 ms (8 ms at high speed)

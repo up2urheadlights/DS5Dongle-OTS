@@ -25,22 +25,24 @@ extern const uint8_t kUsbSpeed;
 void board_init();
 void board_init_after_tusb();
 
-// Puts the device back on the bus after tud_disconnect(): the second half of
-// usb_reconnect() on the on-die-controller ports (usb_reconnect_task(), main
-// loop). Never call it from inside tud_task(): on ESP32-S31 it tears the device
-// stack down and starts it again.
+// Puts the device back on the bus after tud_disconnect() by a full USB restart.
+// Used by usb_reconnect_task() (main loop) only in builds with DS5_USB_REATTACH
+// (off by default) and by the trace build's fallback. Never call it from inside
+// tud_task(): on ESP32-S31 it tears the device stack down and starts it again.
 //
-// ESP32-S31: replays the boot bring-up (PHY and controller reset, tusb_init()),
-// because clearing the soft-disconnect alone left the Alef off the bus after a
-// Reconnect USB (measured on v0.8.0-ots.2). A device that is not
+// ESP32-S31: replays the boot bring-up (PHY and controller reset, tusb_init()).
+// Whether a plain tud_connect() fails on this board was not established: the
+// failing reports had "Wake host on PS press" saved. A device that is not
 // soft-disconnected is left alone.
 // BL616: tud_connect().
 void usb_reattach();
 
 #if defined(DS5_USB_RECONNECT_TRACE)
 // Trace builds, ESP32-S31: one line with the controller registers that show
-// whether the device is attached, suspended or being reset.
+// whether the device is attached, suspended or being reset, and the core's
+// endpoint and TX FIFO set-up.
 void usb_trace_regs(const char *what);
+void usb_trace_endpoints(const char *what);
 #endif
 
 // Fill `desc_str` with up to `max_chars` UTF-16 characters of a unique serial
