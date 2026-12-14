@@ -25,18 +25,6 @@ extern const uint8_t kUsbSpeed;
 void board_init();
 void board_init_after_tusb();
 
-// Puts the device back on the bus after tud_disconnect(), on the
-// on-die-controller ports: called by usb_attach_task() (usb.cpp, main loop).
-// Never call it from inside tud_task(): on ESP32-S31 it tears the device stack
-// down and starts it again.
-//
-// ESP32-S31: replays the boot bring-up (PHY and controller reset, tusb_init()),
-// because clearing the soft-disconnect alone left the Alef off the bus after a
-// Reconnect USB (measured on v0.8.0-ots.2). A device that is not
-// soft-disconnected is left alone.
-// BL616: tud_connect().
-void usb_reattach();
-
 // Fill `desc_str` with up to `max_chars` UTF-16 characters of a unique serial
 // number; returns the number of characters written.
 size_t usb_get_serial(uint16_t *desc_str, size_t max_chars);

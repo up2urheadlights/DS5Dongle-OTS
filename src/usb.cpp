@@ -9,22 +9,6 @@
 #include "tusb.h"
 #include "config.h"
 #include "state_mgr.h"
-#include "usb.h"
-
-#if defined(PORT_ONDIE_BT_CONTROLLER)
-static uint32_t usb_attach_at_ms = 0; // pending port::usb_reattach(); 0 = none
-
-void usb_attach_later(uint32_t delay_ms) {
-    usb_attach_at_ms = port::now_ms() + delay_ms;
-    if (usb_attach_at_ms == 0) usb_attach_at_ms = 1;
-}
-
-void usb_attach_task() {
-    if (usb_attach_at_ms == 0 || port::now_ms() < usb_attach_at_ms) return;
-    usb_attach_at_ms = 0;
-    port::usb_reattach();
-}
-#endif
 
 uint8_t mute[2]; // 0: SPEAKER(0x02) 1: MIC(0x05)
 float volume[2] = {-100.0f,0.0f}; // 0: SPEAKER(0x02) 1: MIC(0x05)

@@ -4,7 +4,6 @@
 
 #include "port/port.h"
 #include "tusb.h"
-#include "usb.h"
 #include <cstdio>
 #include <cstring>
 #include "bt.h"
@@ -1120,26 +1119,14 @@ static void PORT_FAST_FUNC(l2cap_packet_handler)(uint8_t packet_type, uint16_t c
                     dse_on_connect();
 #if !ENABLE_SERIAL
                     // don't re-enumerate while the host is suspended -- it would wake a sleeping host
-                    if (!tud_suspended()) {
-#if defined(PORT_PLATFORM_ESP32S31)
-                        usb_attach_later(0); // usb.h: from the main loop, through port::usb_reattach()
-#else
-                        tud_connect();
-#endif
-                    }
+                    if (!tud_suspended()) tud_connect();
 #endif
                 } else if (packet[0] == 0x02) {
                     printf("Connected DS5 Controller\n");
                     check_dse = false;
                     is_dse = false;
 #if !ENABLE_SERIAL
-                    if (!tud_suspended()) {
-#if defined(PORT_PLATFORM_ESP32S31)
-                        usb_attach_later(0); // usb.h: from the main loop, through port::usb_reattach()
-#else
-                        tud_connect();
-#endif
-                    }
+                    if (!tud_suspended()) tud_connect();
 #endif
                 }
             }
