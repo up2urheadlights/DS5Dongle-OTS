@@ -1,0 +1,717 @@
+--- a/src/device/usbd.c
++++ b/src/device/usbd.c
+@@ -35,6 +35,10 @@
+ #include "device/usbd.h"
+ #include "device/usbd_pvt.h"
+ 
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++#include "usb_setup_trace.h" // DS5Dongle DEBUG trace (patches/tinyusb-setup-trace.patch)
++#endif
++
+ //--------------------------------------------------------------------+
+ // USBD Configuration
+ //--------------------------------------------------------------------+
+@@ -428,7 +432,14 @@
+ #endif
+ 
+ TU_ATTR_ALWAYS_INLINE static inline bool queue_event(dcd_event_t const * event, bool in_isr) {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  if (!osal_queue_send(_usbd_q, event, in_isr)) {
++    DS5_ST(DS5_ST_QUEUE_FULL, event->event_id, 0, 0, 0);
++    TU_ASSERT(false);
++  }
++#else
+   TU_ASSERT(osal_queue_send(_usbd_q, event, in_isr));
++#endif
+   tud_event_hook_cb(event->rhport, event->event_id, in_isr);
+   return true;
+ }
+@@ -583,6 +594,63 @@
+   // Get application driver if available
+   _app_driver = usbd_app_driver_get_cb(&_app_driver_count);
+   TU_ASSERT(_app_driver_count + BUILTIN_DRIVER_COUNT <= UINT8_MAX);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  {
++    // The class drivers THIS translation unit (the TinyUSB library) was built
++    // with, in _usbd_driver[] order, so the trace names drivers by what the
++    // library has rather than by what the firmware's own tusb_config.h view says.
++    uint16_t ds5_st_mask = 0;
++  #if defined(CFG_TUD_CDC) && CFG_TUD_CDC
++    ds5_st_mask |= 1u << 0;
++  #endif
++  #if defined(CFG_TUD_MSC) && CFG_TUD_MSC
++    ds5_st_mask |= 1u << 1;
++  #endif
++  #if defined(CFG_TUD_HID) && CFG_TUD_HID
++    ds5_st_mask |= 1u << 2;
++  #endif
++  #if defined(CFG_TUD_AUDIO) && CFG_TUD_AUDIO
++    ds5_st_mask |= 1u << 3;
++  #endif
++  #if defined(CFG_TUD_VIDEO) && CFG_TUD_VIDEO
++    ds5_st_mask |= 1u << 4;
++  #endif
++  #if defined(CFG_TUD_MIDI) && CFG_TUD_MIDI
++    ds5_st_mask |= 1u << 5;
++  #endif
++  #if defined(CFG_TUD_MIDI2) && CFG_TUD_MIDI2
++    ds5_st_mask |= 1u << 6;
++  #endif
++  #if defined(CFG_TUD_VENDOR) && CFG_TUD_VENDOR
++    ds5_st_mask |= 1u << 7;
++  #endif
++  #if defined(CFG_TUD_USBTMC) && CFG_TUD_USBTMC
++    ds5_st_mask |= 1u << 8;
++  #endif
++  #if defined(CFG_TUD_DFU_RUNTIME) && CFG_TUD_DFU_RUNTIME
++    ds5_st_mask |= 1u << 9;
++  #endif
++  #if defined(CFG_TUD_DFU) && CFG_TUD_DFU
++    ds5_st_mask |= 1u << 10;
++  #endif
++  #if (defined(CFG_TUD_ECM_RNDIS) && CFG_TUD_ECM_RNDIS) || (defined(CFG_TUD_NCM) && CFG_TUD_NCM)
++    ds5_st_mask |= 1u << 11;
++  #endif
++  #if defined(CFG_TUD_BTH) && CFG_TUD_BTH
++    ds5_st_mask |= 1u << 12;
++  #endif
++  #if defined(CFG_TUD_MTP) && CFG_TUD_MTP
++    ds5_st_mask |= 1u << 13;
++  #endif
++  #if defined(CFG_TUD_PRINTER) && CFG_TUD_PRINTER
++    ds5_st_mask |= 1u << 14;
++  #endif
++    DS5_ST(DS5_ST_USBD_CFG, BUILTIN_DRIVER_COUNT, ds5_st_mask,
++           (uint32_t) CFG_TUD_HID | ((uint32_t) CFG_TUD_VENDOR << 8) | ((uint32_t) CFG_TUD_AUDIO << 16) |
++               ((uint32_t) _app_driver_count << 24),
++           (uint32_t) CFG_TUD_ENDPOINT0_SIZE | ((uint32_t) CFG_TUD_TASK_QUEUE_SZ << 16));
++  }
++#endif
+ 
+   // Init class drivers
+   for (uint8_t i = 0; i < TOTAL_DRIVER_COUNT; i++) {
+@@ -641,6 +709,9 @@
+   _usbd_rhport = RHPORT_INVALID;
+ 
+   if (cfg_num > 0) {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++    DS5_ST(DS5_ST_UNMOUNT, 3, 0, 0, 0);
++#endif
+     tud_umount_cb();
+   }
+ 
+@@ -723,17 +794,26 @@
+       case DCD_EVENT_UNPLUGGED:
+         TU_LOG_USBD("\r\n");
+         usbd_reset(event.rhport);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++        DS5_ST(DS5_ST_UNMOUNT, 2, 0, 0, 0);
++#endif
+         tud_umount_cb();
+         break;
+ 
+       case DCD_EVENT_SETUP_RECEIVED:
+         if (_usbd_queued_setup == 0) {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++          DS5_ST(DS5_ST_SETUP_SKIP, 0, 0, 0, 0);
++#endif
+           break;
+         }
+         _usbd_queued_setup--;
+         TU_LOG_BUF(CFG_TUD_LOG_LEVEL, &event.setup_received, 8);
+         if (_usbd_queued_setup != 0) {
+           TU_LOG_USBD("  Skipped since there is other SETUP in queue\r\n");
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++          DS5_ST(DS5_ST_SETUP_SKIP, _usbd_queued_setup, 1, 0, 0);
++#endif
+           break;
+         }
+ 
+@@ -746,7 +826,13 @@
+         _usbd_dev.ep_status[0][TUSB_DIR_IN] = 0;
+ 
+         // Process control request
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++        bool const ds5_st_ok = process_setup_received(event.rhport, &event.setup_received);
++        DS5_ST(DS5_ST_SETUP_DONE, ds5_st_ok ? 1 : 0, 0, 0, 0);
++        if (!ds5_st_ok) {
++#else
+         if (!process_setup_received(event.rhport, &event.setup_received)) {
++#endif
+           TU_LOG_USBD("  Stall EP0\r\n");
+           // Failed -> stall both control endpoint IN and OUT
+           dcd_edpt_stall(event.rhport, TU_EP0_OUT);
+@@ -766,6 +852,9 @@
+         _usbd_dev.ep_status[epnum][ep_dir] &= (uint8_t) ~(TU_EDPT_STATE_BUSY | TU_EDPT_STATE_CLAIMED);
+ 
+         if (0 == epnum) {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++          DS5_ST(DS5_ST_EP0_DONE, ep_addr, event.xfer_complete.result, event.xfer_complete.len, 0);
++#endif
+           usbd_control_xfer_cb(event.rhport, ep_addr, (xfer_result_t) event.xfer_complete.result, event.xfer_complete.len);
+         } else {
+           usbd_class_driver_t const* driver = get_driver(_usbd_dev.ep2drv[epnum][ep_dir]);
+@@ -845,7 +934,16 @@
+ 
+ // Queue ZLP status transaction
+ TU_ATTR_ALWAYS_INLINE static inline bool status_stage_xact(uint8_t rhport, uint8_t ep_status) {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_CTRL_STATUS, ep_status, 0, 0, 0);
++  bool const ds5_st_ok = usbd_edpt_xfer(rhport, ep_status, NULL, 0, false);
++  if (!ds5_st_ok) {
++    DS5_ST(DS5_ST_CTRL_QFAIL, ep_status, 2, 0, 0);
++  }
++  return ds5_st_ok;
++#else
+   return usbd_edpt_xfer(rhport, ep_status, NULL, 0, false);
++#endif
+ }
+ 
+ // Queue a transaction in Data Stage. Each transaction has up to Endpoint0's max
+@@ -862,7 +960,15 @@
+     }
+   }
+ 
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  bool const ds5_st_ok = usbd_edpt_xfer(rhport, ep_addr, xact_len ? _ctrl_epbuf.buf : NULL, xact_len, false);
++  if (!ds5_st_ok) {
++    DS5_ST(DS5_ST_CTRL_QFAIL, ep_addr, 1, xact_len, 0);
++  }
++  return ds5_st_ok;
++#else
+   return usbd_edpt_xfer(rhport, ep_addr, xact_len ? _ctrl_epbuf.buf : NULL, xact_len, false);
++#endif
+ }
+ 
+ // Status phase
+@@ -879,6 +985,12 @@
+   usbd_control_xfer_t* const ctrl_xfer = &_usbd_dev.ctrl_xfer;
+   ctrl_xfer->buffer = (uint8_t*) buffer;
+   ctrl_xfer->data_len = tu_min16(len, ctrl_xfer->request.wLength);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  if (ctrl_xfer->request.wLength > 0U) {
++    DS5_ST(DS5_ST_CTRL_DATA, ctrl_xfer->request.bmRequestType_bit.direction, ctrl_xfer->request.wLength, len,
++           ctrl_xfer->data_len);
++  }
++#endif
+ 
+   if (ctrl_xfer->request.wLength > 0U) {
+     if (ctrl_xfer->data_len > 0U) {
+@@ -907,7 +1019,12 @@
+     dcd_edpt0_status_complete(rhport, &ctrl_xfer->request);
+ 
+     if (NULL != ctrl_xfer->complete_cb) {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      bool const ds5_st_ret = ctrl_xfer->complete_cb(rhport, CONTROL_STAGE_ACK, &ctrl_xfer->request);
++      DS5_ST(DS5_ST_CTRL_CB, CONTROL_STAGE_ACK, ctrl_xfer->complete_cb == tud_vendor_control_xfer_cb, ds5_st_ret, 0);
++#else
+       ctrl_xfer->complete_cb(rhport, CONTROL_STAGE_ACK, &ctrl_xfer->request);
++#endif
+     }
+ 
+     return true;
+@@ -935,11 +1052,17 @@
+     if (NULL != ctrl_xfer->complete_cb) {
+       // Callback can still stall control in status phase, e.g. OUT data doesn't make sense
+       is_ok = ctrl_xfer->complete_cb(rhport, CONTROL_STAGE_DATA, &ctrl_xfer->request);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_CTRL_CB, CONTROL_STAGE_DATA, ctrl_xfer->complete_cb == tud_vendor_control_xfer_cb, is_ok, 0);
++#endif
+     }
+ 
+     if (is_ok) {
+       TU_ASSERT(status_stage_xact(rhport, ep_status));
+     } else {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_CTRL_CB_STALL, 0, 0, 0, 0);
++#endif
+       // Stall both IN and OUT control endpoint
+       dcd_edpt_stall(rhport, TU_EP0_OUT);
+       dcd_edpt_stall(rhport, TU_EP0_IN);
+@@ -960,7 +1083,16 @@
+ static bool invoke_class_control(uint8_t rhport, usbd_class_driver_t const * driver, tusb_control_request_t const * request) {
+   _usbd_dev.ctrl_xfer.complete_cb = driver->control_xfer_cb;
+   TU_LOG_USBD("  %s control request\r\n", driver->name);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  bool const ds5_st_ret = driver->control_xfer_cb(rhport, CONTROL_STAGE_SETUP, request);
++  uint8_t const ds5_st_drv = (driver >= _usbd_driver && driver < _usbd_driver + BUILTIN_DRIVER_COUNT)
++                                 ? (uint8_t) (_app_driver_count + (driver - _usbd_driver))
++                                 : (uint8_t) (driver - _app_driver);
++  DS5_ST(DS5_ST_CLASS, ds5_st_drv, request->bRequest, ds5_st_ret, 0);
++  return ds5_st_ret;
++#else
+   return driver->control_xfer_cb(rhport, CONTROL_STAGE_SETUP, request);
++#endif
+ }
+ 
+ // Process a standard request to the device recipient.
+@@ -971,6 +1103,9 @@
+       // or even require stack to not response with status at all
+       // Therefore DCD must take full responsibility to response and include zlp status packet if needed.
+       dcd_set_address(rhport, (uint8_t) p_request->wValue);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_ADDR, p_request->wValue, 0, 0, 0);
++#endif
+       _usbd_dev.addressed = 1;
+       return true;
+ 
+@@ -982,6 +1117,9 @@
+ 
+     case TUSB_REQ_SET_CONFIGURATION: {
+       uint8_t const cfg_num = (uint8_t) p_request->wValue;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_SET_CONFIG, cfg_num, _usbd_dev.cfg_num, 0, 0);
++#endif
+ 
+       // Only process if new configure is different
+       if (_usbd_dev.cfg_num != cfg_num) {
+@@ -1003,12 +1141,24 @@
+ 
+         // Handle the new configuration
+         if (cfg_num == 0) {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++          DS5_ST(DS5_ST_UNMOUNT, 1, 0, 0, 0);
++#endif
+           tud_umount_cb();
+         } else {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++          bool const ds5_st_ok = process_set_config(rhport, cfg_num);
++          DS5_ST(DS5_ST_SET_CONFIG_RES, cfg_num, 0, ds5_st_ok, 0);
++          if (!ds5_st_ok) {
++#else
+           if (!process_set_config(rhport, cfg_num)) {
++#endif
+             _usbd_dev.cfg_num = 0;
+             TU_ASSERT(false);
+           }
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++          DS5_ST(DS5_ST_MOUNT, cfg_num, 0, 0, 0);
++#endif
+           tud_mount_cb();
+         }
+       }
+@@ -1026,6 +1176,9 @@
+           TU_LOG_USBD("    Enable Remote Wakeup\r\n");
+           // Host may enable remote wake up before suspending especially HID device
+           _usbd_dev.remote_wakeup_en = 1;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++          DS5_ST(DS5_ST_FEATURE, 1, 0, 0, 0);
++#endif
+           tud_control_status(rhport, p_request);
+           return true;
+ 
+@@ -1054,6 +1207,9 @@
+ 
+       // Host may disable remote wake up after resuming
+       _usbd_dev.remote_wakeup_en = 0;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_FEATURE, 0, 0, 0, 0);
++#endif
+       tud_control_status(rhport, p_request);
+       return true;
+ 
+@@ -1092,7 +1248,13 @@
+   // Vendor request
+   if ( p_request->bmRequestType_bit.type == TUSB_REQ_TYPE_VENDOR ) {
+     ctrl_xfer->complete_cb = tud_vendor_control_xfer_cb;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++    bool const ds5_st_ret = tud_vendor_control_xfer_cb(rhport, CONTROL_STAGE_SETUP, p_request);
++    DS5_ST(DS5_ST_VENDOR, 0, 0, ds5_st_ret, 0);
++    return ds5_st_ret;
++#else
+     return tud_vendor_control_xfer_cb(rhport, CONTROL_STAGE_SETUP, p_request);
++#endif
+   }
+ 
+ #if CFG_TUSB_DEBUG >= CFG_TUD_LOG_LEVEL
+@@ -1161,6 +1323,9 @@
+ 
+         // Clear complete callback if driver set since it can also stall the request.
+         ctrl_xfer->complete_cb = NULL;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++        DS5_ST(DS5_ST_STD_ITF_FALLBACK, p_request->bRequest, 0, 0, 0);
++#endif
+ 
+         switch (p_request->bRequest) { //-V2520
+           case TUSB_REQ_GET_INTERFACE: {
+@@ -1252,6 +1417,10 @@
+   // index is cfg_num-1
+   const tusb_desc_configuration_t *desc_cfg =
+     (const tusb_desc_configuration_t *)tud_descriptor_configuration_cb(cfg_num - 1);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_CFG_DESC, desc_cfg != NULL ? desc_cfg->bDescriptorType : 0, desc_cfg != NULL ? desc_cfg->bNumInterfaces : 0,
++         desc_cfg != NULL, desc_cfg != NULL ? tu_le16toh(desc_cfg->wTotalLength) : 0);
++#endif
+   TU_ASSERT(desc_cfg != NULL && desc_cfg->bDescriptorType == TUSB_DESC_CONFIGURATION);
+ 
+   // Parse configuration descriptor
+@@ -1270,6 +1439,10 @@
+ 
+     TU_ASSERT(TUSB_DESC_INTERFACE == tu_desc_type(p_desc));
+     const tusb_desc_interface_t *desc_itf = (const tusb_desc_interface_t *)p_desc;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++    DS5_ST(DS5_ST_ITF, desc_itf->bInterfaceNumber, desc_itf->bAlternateSetting | (desc_itf->bInterfaceClass << 8),
++           desc_itf->bInterfaceSubClass | (desc_itf->bInterfaceProtocol << 8) | ((uint32_t) desc_itf->bNumEndpoints << 16), 0);
++#endif
+ 
+     // Find driver for this interface
+     const uint16_t remaining_len = (uint16_t)(desc_end - p_desc);
+@@ -1278,10 +1451,16 @@
+       const usbd_class_driver_t *driver = get_driver(drv_id);
+       TU_ASSERT(driver);
+       const uint16_t drv_len = driver->open(rhport, desc_itf, remaining_len);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_DRV_OPEN, drv_id, desc_itf->bInterfaceNumber, drv_len, remaining_len);
++#endif
+ 
+       if ((sizeof(tusb_desc_interface_t) <= drv_len) && (drv_len <= remaining_len)) {
+         // Open successfully
+         TU_LOG_USBD("  %s opened\r\n", driver->name);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++        DS5_ST(DS5_ST_ITF_BOUND, drv_id, desc_itf->bInterfaceNumber, drv_len, 0);
++#endif
+ 
+         // bind found driver to all interfaces and endpoint within drv_len
+         TU_ASSERT(tu_bind_driver_to_ep_itf(drv_id, _usbd_dev.ep2drv, _usbd_dev.itf2drv, CFG_TUD_INTERFACE_MAX, p_desc,
+@@ -1293,6 +1472,11 @@
+     }
+ 
+     // Failed if there is no supported drivers
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++    if (drv_id >= TOTAL_DRIVER_COUNT) {
++      DS5_ST(DS5_ST_ITF_NODRV, desc_itf->bInterfaceNumber, 0, 0, 0);
++    }
++#endif
+     TU_ASSERT(drv_id < TOTAL_DRIVER_COUNT);
+   }
+ 
+@@ -1309,6 +1493,9 @@
+       TU_LOG_USBD(" Device\r\n");
+ 
+       void *desc_device = (void *)(uintptr_t)tud_descriptor_device_cb();
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_DESC, desc_type, desc_index, desc_device != NULL, desc_device != NULL ? ((const uint8_t *) desc_device)[0] : 0);
++#endif
+       TU_ASSERT(desc_device);
+ 
+       // Only response with exactly 1 Packet if: not addressed and host requested more data than device descriptor has.
+@@ -1330,6 +1517,10 @@
+ 
+       // requested by host if USB > 2.0 ( i.e 2.1 or 3.x )
+       uintptr_t desc_bos = (uintptr_t) tud_descriptor_bos_cb();
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_DESC, desc_type, desc_index, desc_bos != 0,
++             desc_bos != 0 ? tu_le16toh(tu_unaligned_read16((const void*) (desc_bos + offsetof(tusb_desc_bos_t, wTotalLength)))) : 0);
++#endif
+       TU_VERIFY(desc_bos != 0);
+ 
+       // Use offsetof to avoid pointer to the odd/misaligned address
+@@ -1346,11 +1537,19 @@
+       if ( desc_type == TUSB_DESC_CONFIGURATION ) {
+         TU_LOG_USBD(" Configuration[%u]\r\n", desc_index);
+         desc_config = (uintptr_t) tud_descriptor_configuration_cb(desc_index);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++        DS5_ST(DS5_ST_DESC, desc_type, desc_index, desc_config != 0,
++               desc_config != 0 ? tu_le16toh(tu_unaligned_read16((const void*) (desc_config + offsetof(tusb_desc_configuration_t, wTotalLength)))) : 0);
++#endif
+         TU_ASSERT(desc_config != 0);
+       }else {
+         // Host only request this after getting Device Qualifier descriptor
+         TU_LOG_USBD(" Other Speed Configuration\r\n");
+         desc_config = (uintptr_t) tud_descriptor_other_speed_configuration_cb(desc_index);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++        DS5_ST(DS5_ST_DESC, desc_type, desc_index, desc_config != 0,
++               desc_config != 0 ? tu_le16toh(tu_unaligned_read16((const void*) (desc_config + offsetof(tusb_desc_configuration_t, wTotalLength)))) : 0);
++#endif
+         TU_VERIFY(desc_config != 0);
+       }
+ 
+@@ -1366,6 +1565,9 @@
+ 
+       // String Descriptor always uses the desc set from user
+       uint8_t const* desc_str = (uint8_t const*) tud_descriptor_string_cb(desc_index, p_request->wIndex);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_DESC, desc_type, desc_index, desc_str != NULL, desc_str != NULL ? desc_str[0] : 0);
++#endif
+       TU_VERIFY(desc_str);
+ 
+       // first byte of descriptor is its size
+@@ -1376,12 +1578,21 @@
+     case TUSB_DESC_DEVICE_QUALIFIER: {
+       TU_LOG_USBD(" Device Qualifier\r\n");
+       uint8_t const* desc_qualifier = tud_descriptor_device_qualifier_cb();
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_DESC, desc_type, desc_index, desc_qualifier != NULL, desc_qualifier != NULL ? desc_qualifier[0] : 0);
++#endif
+       TU_VERIFY(desc_qualifier);
+       return tud_control_xfer(rhport, p_request, (void*) (uintptr_t) desc_qualifier, tu_desc_len(desc_qualifier));
+     }
+     // break; // unreachable
+ 
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++    default:
++      DS5_ST(DS5_ST_DESC, desc_type, desc_index, 2, 0); // c = 2: type usbd does not serve
++      return false;
++#else
+     default: return false;
++#endif
+   }
+ }
+ 
+@@ -1390,6 +1601,31 @@
+ //--------------------------------------------------------------------+
+ TU_ATTR_FAST_FUNC void dcd_event_handler(dcd_event_t const* event, bool in_isr) {
+   bool send = false;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  switch (event->event_id) {
++    case DCD_EVENT_BUS_RESET:
++      DS5_ST(DS5_ST_BUS_RESET, event->bus_reset.speed, 0, 0, 0);
++      break;
++    case DCD_EVENT_UNPLUGGED:
++      DS5_ST(DS5_ST_UNPLUGGED, 0, 0, 0, 0);
++      break;
++    case DCD_EVENT_SUSPEND:
++      DS5_ST(DS5_ST_SUSPEND, _usbd_dev.connected, 0, 0, 0);
++      break;
++    case DCD_EVENT_RESUME:
++      DS5_ST(DS5_ST_RESUME, _usbd_dev.connected, 0, 0, 0);
++      break;
++    case DCD_EVENT_SETUP_RECEIVED: {
++      const uint8_t* ds5_st_p = (const uint8_t*) &event->setup_received;
++      DS5_ST(DS5_ST_SETUP_RX, 0, 0,
++             (uint32_t) ds5_st_p[0] | ((uint32_t) ds5_st_p[1] << 8) | ((uint32_t) ds5_st_p[2] << 16) | ((uint32_t) ds5_st_p[3] << 24),
++             (uint32_t) ds5_st_p[4] | ((uint32_t) ds5_st_p[5] << 8) | ((uint32_t) ds5_st_p[6] << 16) | ((uint32_t) ds5_st_p[7] << 24));
++      break;
++    }
++    default:
++      break;
++  }
++#endif
+   switch (event->event_id) {
+     case DCD_EVENT_UNPLUGGED:
+       _usbd_dev.connected = 0;
+@@ -1542,10 +1778,24 @@
+ bool usbd_edpt_open(uint8_t rhport, tusb_desc_endpoint_t const* desc_ep) {
+   rhport = _usbd_rhport;
+ 
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  {
++    bool const ds5_st_num = tu_edpt_number(desc_ep->bEndpointAddress) < CFG_TUD_ENDPPOINT_MAX;
++    bool const ds5_st_val = ds5_st_num && tu_edpt_validate(desc_ep, (tusb_speed_t)_usbd_dev.speed);
++    bool const ds5_st_dcd = ds5_st_val && dcd_edpt_open(rhport, desc_ep);
++    DS5_ST(DS5_ST_EP_OPEN, desc_ep->bEndpointAddress, tu_le16toh(desc_ep->wMaxPacketSize),
++           desc_ep->bmAttributes.xfer | ((uint32_t) desc_ep->bInterval << 8) | ((uint32_t) _usbd_dev.speed << 16),
++           (uint32_t) ds5_st_val | ((uint32_t) ds5_st_dcd << 1) | ((uint32_t) ds5_st_num << 2));
++    TU_ASSERT(ds5_st_num);
++    TU_ASSERT(ds5_st_val);
++    return ds5_st_dcd;
++  }
++#else
+   TU_ASSERT(tu_edpt_number(desc_ep->bEndpointAddress) < CFG_TUD_ENDPPOINT_MAX);
+   TU_ASSERT(tu_edpt_validate(desc_ep, (tusb_speed_t)_usbd_dev.speed));
+ 
+   return dcd_edpt_open(rhport, desc_ep);
++#endif
+ }
+ 
+ bool usbd_edpt_claim(uint8_t rhport, uint8_t ep_addr) {
+@@ -1595,6 +1845,9 @@
+   } else {
+     // DCD error, mark endpoint as ready to allow next transfer
+     _usbd_dev.ep_status[epnum][dir] &= (uint8_t) ~(TU_EDPT_STATE_BUSY | TU_EDPT_STATE_CLAIMED);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++    DS5_ST(DS5_ST_XFER_FAIL, ep_addr, total_bytes, 0, 0);
++#endif
+     TU_LOG_USBD("FAILED\r\n");
+     TU_BREAKPOINT();
+     return false;
+@@ -1728,7 +1981,13 @@
+   rhport = _usbd_rhport;
+ 
+   TU_ASSERT(tu_edpt_number(ep_addr) < CFG_TUD_ENDPPOINT_MAX);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  bool const ds5_st_ok = dcd_edpt_iso_alloc(rhport, ep_addr, largest_packet_size);
++  DS5_ST(DS5_ST_ISO_ALLOC, ep_addr, largest_packet_size, ds5_st_ok, 0);
++  return ds5_st_ok;
++#else
+   return dcd_edpt_iso_alloc(rhport, ep_addr, largest_packet_size);
++#endif
+ #else
+   (void) rhport; (void) ep_addr; (void) largest_packet_size;
+   return false;
+@@ -1743,10 +2002,21 @@
+   uint8_t const dir = tu_edpt_dir(desc_ep->bEndpointAddress);
+ 
+   TU_ASSERT(epnum < CFG_TUD_ENDPPOINT_MAX);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  if (!tu_edpt_validate(desc_ep, (tusb_speed_t)_usbd_dev.speed)) {
++    DS5_ST(DS5_ST_ISO_ACT, desc_ep->bEndpointAddress, tu_edpt_packet_size(desc_ep), 0, 0);
++  }
++#endif
+   TU_ASSERT(tu_edpt_validate(desc_ep, (tusb_speed_t)_usbd_dev.speed));
+ 
+   _usbd_dev.ep_status[epnum][dir] = 0;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  bool const ds5_st_ok = dcd_edpt_iso_activate(rhport, desc_ep);
++  DS5_ST(DS5_ST_ISO_ACT, desc_ep->bEndpointAddress, tu_edpt_packet_size(desc_ep), ds5_st_ok, 1);
++  return ds5_st_ok;
++#else
+   return dcd_edpt_iso_activate(rhport, desc_ep);
++#endif
+ #else
+   (void) rhport; (void) desc_ep;
+   return false;
+--- a/src/portable/synopsys/dwc2/dcd_dwc2.c
++++ b/src/portable/synopsys/dwc2/dcd_dwc2.c
+@@ -43,6 +43,10 @@
+ #include "device/usbd_pvt.h"
+ #include "dwc2_common.h"
+ 
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++#include "usb_setup_trace.h" // DS5Dongle DEBUG trace (patches/tinyusb-setup-trace.patch)
++#endif
++
+ //--------------------------------------------------------------------+
+ // MACRO TYPEDEF CONSTANT ENUM
+ //--------------------------------------------------------------------+
+@@ -231,12 +235,23 @@
+   const uint8_t epnum = tu_edpt_number(ep_addr);
+   const uint8_t dir = tu_edpt_dir(ep_addr);
+ 
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  if (epnum >= ep_count) {
++    // c: words (bits 0-11) | ok (bit 12) | failed check (bits 13-15: 1 endpoint number, 4 TX FIFO room) | GRXFSIZ (bits 16-31)
++    DS5_ST(DS5_ST_FIFO, ep_addr, packet_size, (1u << 13) | ((uint32_t) (dwc2->grxfsiz & 0xFFFFu) << 16), _dcd_data.dfifo_top);
++  }
++#endif
+   TU_ASSERT(epnum < ep_count);
+ 
+   uint16_t fifo_size = (uint16_t)tu_div_ceil(packet_size, 4);
+   if (dir == TUSB_DIR_OUT) {
+     // Calculate required size of RX FIFO
+     const uint16_t new_sz = calc_device_grxfsiz(4 * fifo_size, ep_count);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++    DS5_ST(DS5_ST_FIFO_RX, ep_addr, new_sz,
++           (dwc2->grxfsiz & 0xFFFFu) | ((uint32_t) (dwc2->grxfsiz >= new_sz || new_sz <= _dcd_data.dfifo_top) << 16),
++           _dcd_data.dfifo_top);
++#endif
+ 
+     // If size_rx needs to be extended check if there is enough free space
+     if (dwc2->grxfsiz < new_sz) {
+@@ -246,6 +261,9 @@
+   } else {
+     // Check IN endpoints concurrently active limit
+     if(0 != dwc2_controller->ep_in_count) {
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++      DS5_ST(DS5_ST_FIFO_EPIN, ep_addr, _dcd_data.allocated_epin_count, dwc2_controller->ep_in_count, 0);
++#endif
+       TU_ASSERT(_dcd_data.allocated_epin_count < dwc2_controller->ep_in_count);
+       _dcd_data.allocated_epin_count++;
+     }
+@@ -257,6 +275,15 @@
+     }
+ 
+     // Check if free space is available
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++    {
++      const bool ds5_st_ok = _dcd_data.dfifo_top >= fifo_size + dwc2->grxfsiz;
++      DS5_ST(DS5_ST_FIFO, ep_addr, packet_size,
++             (fifo_size & 0xFFFu) | ((uint32_t) ds5_st_ok << 12) | ((uint32_t) (ds5_st_ok ? 0 : 4) << 13) |
++                 ((uint32_t) (dwc2->grxfsiz & 0xFFFFu) << 16),
++             _dcd_data.dfifo_top | ((uint32_t) (ds5_st_ok ? _dcd_data.dfifo_top - fifo_size : _dcd_data.dfifo_top) << 16));
++    }
++#endif
+     TU_ASSERT(_dcd_data.dfifo_top >= fifo_size + dwc2->grxfsiz);
+     _dcd_data.dfifo_top -= fifo_size;
+     // TU_LOG(DWC2_DEBUG, "    TX FIFO %u: allocated %u words at offset %u\r\n", epnum, fifo_size, dfifo_top);
+@@ -285,6 +312,10 @@
+     _dcd_data.dfifo_top -= 2 * dwc2_controller->ep_count;
+   }
+   dwc2->gdfifocfg = ((uint32_t) _dcd_data.dfifo_top << GDFIFOCFG_EPINFOBASE_SHIFT) | _dcd_data.dfifo_top;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_FIFO_INIT, dwc2_controller->ep_count, dwc2_controller->otg_dfifo_depth, dwc2->grxfsiz,
++         _dcd_data.dfifo_top | ((uint32_t) is_dma << 16) | ((uint32_t) dwc2_controller->ep_in_count << 24));
++#endif
+ 
+   // Allocate FIFO for EP0 IN
+   (void) dfifo_alloc(rhport, 0x80, CFG_TUD_ENDPOINT0_SIZE, false);
+@@ -497,6 +528,9 @@
+   dwc2_regs_t* dwc2 = DWC2_REG(rhport);
+   const bool is_hs_phy = dwc2_core_is_highspeed_phy(dwc2, TUD_OPT_HIGH_SPEED);
+   const bool is_dma = dma_device_enabled(dwc2);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_DCD_INIT, is_hs_phy, is_dma, 0, 0);
++#endif
+   TU_ASSERT(dwc2_core_init(rhport, is_hs_phy, is_dma));
+ 
+   //------------- 7.1 Device Initialization -------------//
+@@ -566,6 +600,9 @@
+   dwc2_regs_t* dwc2 = DWC2_REG(rhport);
+ 
+   // set remote wakeup
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_RWAKE, 0, 0, dwc2->dsts, 0);
++#endif
+   dwc2->dctl |= DCTL_RWUSIG;
+ 
+   // enable SOF to detect bus resume
+@@ -595,6 +632,9 @@
+   }
+ #endif
+ 
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_CONNECT, 0, 0, dwc2->dsts, 0);
++#endif
+   dwc2->dctl &= ~DCTL_SDIS;
+ }
+ 
+@@ -615,6 +655,9 @@
+   }
+ #endif
+ 
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_DISCONNECT, 0, 0, dwc2->dsts, 0);
++#endif
+   dwc2->dctl |= DCTL_SDIS;
+ }
+ 
+@@ -751,6 +794,9 @@
+ 
+ void dcd_edpt_stall(uint8_t rhport, uint8_t ep_addr) {
+   dwc2_regs_t* dwc2 = DWC2_REG(rhport);
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_STALL, ep_addr, 0, 0, 0);
++#endif
+   edpt_disable(rhport, ep_addr, true);
+ 
+   // For control endpoint, prepare to receive SETUP packet
+@@ -766,6 +812,9 @@
+   uint8_t const epnum = tu_edpt_number(ep_addr);
+   uint8_t const dir = tu_edpt_dir(ep_addr);
+   dwc2_dep_t* dep = &dwc2->ep[dir == TUSB_DIR_IN ? 0 : 1][epnum];
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_CLEAR_STALL, ep_addr, 0, 0, 0);
++#endif
+ 
+   // Clear stall and reset data toggle
+   dep->ctl &= ~EPCTL_STALL;;
+@@ -857,6 +906,9 @@
+ static void handle_enum_done(uint8_t rhport) {
+   dwc2_regs_t *dwc2 = DWC2_REG(rhport);
+   const dwc2_dsts_t dsts = {.value = dwc2->dsts};
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++  DS5_ST(DS5_ST_ENUM_DONE, dsts.enum_speed, 0, dsts.value, 0);
++#endif
+   tusb_speed_t speed;
+   switch (dsts.enum_speed) {
+     case DCFG_SPEED_HIGH:
+@@ -1329,6 +1381,9 @@
+   if (gintsts & GINTSTS_USBRST) {
+     // USBRST is start of reset.
+     dwc2->gintsts = GINTSTS_USBRST;
++#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
++    DS5_ST(DS5_ST_RESET_START, 0, 0, dwc2->dsts, 0);
++#endif
+ 
+     usbd_spin_lock(true);
+     handle_bus_reset(rhport);

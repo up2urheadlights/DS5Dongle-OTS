@@ -42,6 +42,18 @@ idf_build_set_property(COMPILE_OPTIONS "-DCFG_TUSB_OS=OPT_OS_NONE" APPEND)
 # src/usb_descriptors.cpp encodes it for whichever speed is built.
 idf_build_set_property(COMPILE_OPTIONS "-DBOARD_TUD_MAX_SPEED=OPT_MODE_HIGH_SPEED" APPEND)
 
+# USB control-transfer trace, DEBUG builds only: records every SETUP packet and
+# what the device answered, the SET_CONFIGURATION endpoint and FIFO set-up, and
+# the bus events into a RAM ring that a task prints as [SETUP] lines on the
+# UART console (src/usb_setup_trace.cpp). Defined for every component, since the
+# hooks are in TinyUSB itself (patches/tinyusb-setup-trace.patch, applied below
+# only when this is ON). Off by default; enable with
+#   idf.py --preview -C ports/esp32s31 -DDS5_USB_SETUP_TRACE=ON build
+option(DS5_USB_SETUP_TRACE "Trace USB control transfers, endpoint and FIFO set-up, and bus events" OFF)
+if(DS5_USB_SETUP_TRACE)
+    idf_build_set_property(COMPILE_OPTIONS "-DDS5_USB_SETUP_TRACE=1" APPEND)
+endif()
+
 # dwc2 fixes for this part, applied to dcd_dwc2.c at configure time:
 #
 #   - clear_stall sets EPCTL_SD0PID_SEVNFRM unconditionally; on an iso endpoint
@@ -85,4 +97,36 @@ else()
     message(FATAL_ERROR
         "TinyUSB sources not found at ${TINYUSB_SRC}; the dwc2 patch cannot be "
         "applied. Failing loudly rather than shipping an unpatched build.")
+endif()
+
+# The trace hooks (DS5_USB_SETUP_TRACE above), applied after the dwc2 patch they
+# were made against. Every hook sits inside #if DS5_USB_SETUP_TRACE with the
+# original code kept verbatim in the #else, so a tree a trace build has patched
+# compiles to the same code in a normal build. Applied only for a trace build;
+# managed_components/ is shared by every build directory, so it stays applied
+# until the component manager re-materialises the directory.
+if(DS5_USB_SETUP_TRACE)
+    set(TRACE_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/tinyusb-setup-trace.patch")
+    execute_process(
+        COMMAND patch -p1 --forward --dry-run --input "${TRACE_PATCH}"
+        WORKING_DIRECTORY "${TINYUSB_SRC}"
+        RESULT_VARIABLE trace_patch_needed
+        OUTPUT_QUIET ERROR_QUIET)
+    if(trace_patch_needed EQUAL 0)
+        message(STATUS "Applying TinyUSB setup-trace patch")
+        execute_process(
+            COMMAND patch -p1 --forward --input "${TRACE_PATCH}"
+            WORKING_DIRECTORY "${TINYUSB_SRC}"
+            RESULT_VARIABLE trace_patch_result)
+        if(NOT trace_patch_result EQUAL 0)
+            message(FATAL_ERROR "TinyUSB setup-trace patch failed to apply")
+        endif()
+    endif()
+    # Whether it was applied now or before, the hooks must be there: a trace
+    # build without them would print nothing and look like a quiet bus.
+    file(STRINGS "${TINYUSB_SRC}/src/device/usbd.c" trace_hook_lines REGEX "DS5_ST_SETUP_DONE")
+    file(STRINGS "${TINYUSB_SRC}/src/portable/synopsys/dwc2/dcd_dwc2.c" trace_fifo_lines REGEX "DS5_ST_FIFO_INIT")
+    if(NOT trace_hook_lines OR NOT trace_fifo_lines)
+        message(FATAL_ERROR "DS5_USB_SETUP_TRACE is ON but the TinyUSB trace hooks are not in ${TINYUSB_SRC}")
+    endif()
 endif()

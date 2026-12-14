@@ -65,6 +65,14 @@
 #define CFG_TUSB_DEBUG        0
 #endif
 
+// ESP32-S31 DEBUG builds with -DDS5_USB_SETUP_TRACE=ON: every TU_ASSERT failure
+// and TU_BREAKPOINT() in TinyUSB calls this, which records its return address
+// in the USB trace ring (src/usb_setup_trace.cpp). TinyUSB's tusb_verify.h
+// declares it; nothing else changes.
+#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
+#define CFG_TUSB_DEBUG_BREAKPOINT ds5_st_tu_breakpoint
+#endif
+
 // Enable Device stack
 #define CFG_TUD_ENABLED       1
 

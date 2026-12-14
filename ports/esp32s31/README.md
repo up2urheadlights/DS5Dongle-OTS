@@ -263,6 +263,14 @@ Each of these silently does the wrong thing rather than failing loudly:
   `-DDS5_USB_RECONNECT_TRACE=ON` logs the controller registers through each
   reconnect, the core's endpoint and FIFO set-up, and the wake module, trying
   `tud_connect()` first and the reattach if the device has not re-mounted.
+  `-DDS5_USB_SETUP_TRACE=ON` (measurement only) records every SETUP packet and
+  what the device answered (data length, status, STALL, NULL descriptors, the
+  vendor callback's result), the SET_CONFIGURATION interface, endpoint and
+  FIFO set-up, TinyUSB assert sites, and the bus events into a RAM ring that a
+  task prints as `[SETUP]` lines on the UART console; the line forms are listed
+  at the top of `src/usb_setup_trace.cpp`. Its hooks are in TinyUSB itself
+  (`patches/tinyusb-setup-trace.patch`, applied only for this build, every hook
+  under `#if` with the original code in the `#else`).
 - **A DualSense that reconnects without rebooting keeps its own lightbar.** After
   a PS-hold that follows a fresh pairing, or when the dongle resets under a running
   controller, the controller keeps its blue connect pulse and flashing player LEDs

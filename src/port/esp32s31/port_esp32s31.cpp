@@ -24,6 +24,7 @@
 #if defined(DS5_USB_RECONNECT_TRACE)
 #include "soc/hp_alive_sys_struct.h"
 #endif
+#include "usb_setup_trace.h"
 
 namespace port {
 
@@ -353,6 +354,9 @@ usb_phy_handle_t g_usb_phy = nullptr;
 } // namespace
 
 void board_init() {
+#if defined(DS5_USB_SETUP_TRACE) && DS5_USB_SETUP_TRACE
+    ds5_st_start(); // prints the USB trace ring; once (usb_reattach() calls board_init() again)
+#endif
     // Raw TinyUSB, not esp_tinyusb, so nothing else brings the OTG PHY up --
     // do it before tusb_init(). Device mode on the UTMI PHY is purely a
     // software choice; the Alef's "HOST" Type-C does not force host role.
