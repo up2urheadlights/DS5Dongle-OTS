@@ -49,6 +49,7 @@ static void usb_reconnect_trace_task() {
     if (!usb_reconfiguring) {
         printf("[%lu] [USBRC] mounted %lu ms after %s\n", (unsigned long) port::now_ms(), (unsigned long) dt, what);
         port::usb_trace_regs("mounted");
+        port::usb_trace_endpoints("mounted");
         trace_stage = 0;
         return;
     }
@@ -69,6 +70,7 @@ static void usb_reconnect_trace_task() {
         printf("[%lu] [USBRC] not mounted %lu ms after usb_reattach; giving up the trace\n",
                (unsigned long) port::now_ms(), (unsigned long) dt);
         port::usb_trace_regs("gave up");
+        port::usb_trace_endpoints("gave up");
         trace_stage = 0;
     }
 }
@@ -115,9 +117,10 @@ void usb_reconnect_task() {
     port::usb_trace_regs("reconnect gap over");
     tud_connect();
     trace_begin(1);
+#elif defined(DS5_USB_REATTACH)
+    port::usb_reattach(); // port_usb.h; off by default (ports/esp32s31/main/CMakeLists.txt)
 #else
-    // Not tud_connect(): see port::usb_reattach() (port_usb.h).
-    port::usb_reattach();
+    tud_connect();
 #endif
 }
 #endif

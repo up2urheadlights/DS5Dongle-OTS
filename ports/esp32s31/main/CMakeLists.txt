@@ -98,6 +98,16 @@ if(DS5_USB_RECONNECT_TRACE)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE DS5_USB_RECONNECT_TRACE=1 WAKE_DEBUG=1)
 endif()
 
+# USB reattach: the second half of a reconnect replays the boot USB bring-up
+# (port::usb_reattach()) instead of tud_connect(). Off by default: nothing
+# measured shows that tud_connect() fails on this board when Wake is off (the
+# failing reports all had "Wake host on PS press" saved). The trace build tries
+# tud_connect() first and the reattach only if the device has not re-mounted.
+option(DS5_USB_REATTACH "Reconnect USB through a full USB restart, not tud_connect()" OFF)
+if(DS5_USB_REATTACH)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE DS5_USB_REATTACH=1)
+endif()
+
 set_source_files_properties("${SRC_DIR}/ram_mem.c" PROPERTIES
     COMPILE_FLAGS "-fno-builtin")
 

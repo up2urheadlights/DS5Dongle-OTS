@@ -407,6 +407,9 @@ void usb_log_speed() {
 
 void board_init_after_tusb() {
     usb_log_speed();
+#if defined(DS5_USB_RECONNECT_TRACE)
+    usb_trace_endpoints("boot");
+#endif
 }
 
 namespace {
@@ -434,20 +437,16 @@ void usb_phy_controller_reset() {
 }
 } // namespace
 
-// MEASURED on the Alef: after a Reconnect USB from the config tool the device
-// left the bus and did not come back, and with "Wake host on PS press" saved
-// the config tool found no device after a replug either. Read from the code:
-// such a board boots as the wake keyboard and switches to the full device the
-// same way once the controller connects. Both are tud_disconnect() of an
-// enumerated device and tud_connect() once the reconnect gap is over. The
-// boot-time hide of a device that has not yet enumerated, followed by the same
-// tud_connect() when a controller connects, does work on hardware (it is how
-// the full device appears without Wake). What in the controller or
-// PHY blocks the attach was not measured; a trace build
-// (DS5_USB_RECONNECT_TRACE, main/CMakeLists.txt) records it. Linux's dwc2
-// gadget resets the core on every pull-up (dwc2_hsotg_pullup ->
-// dwc2_hsotg_core_init_disconnected); this goes further and replays the
-// bring-up this board boots with.
+// A full USB restart in place of tud_connect(), for builds with
+// DS5_USB_REATTACH (off by default) and the trace build's fallback. Measured
+// on the Alef: with "Wake host on PS press" saved the device did not come back
+// after a Reconnect USB, with tud_connect() and with this; with Wake off it
+// came back with this. Whether tud_connect() alone fails with Wake off was not
+// measured, so this is not the default. The trace build
+// (DS5_USB_RECONNECT_TRACE, main/CMakeLists.txt) tries tud_connect() first and
+// logs the controller registers. Linux's dwc2 gadget resets the core on every
+// pull-up (dwc2_hsotg_pullup -> dwc2_hsotg_core_init_disconnected); this goes
+// further and replays the bring-up this board boots with.
 //
 // Order matters:
 //  1. Interrupt output off (GAHBCFG.GINT), so the ISR cannot run against a
@@ -493,6 +492,21 @@ void usb_trace_regs(const char *what) {
            (unsigned long) otg_reg(0x014), (unsigned long) otg_reg(kGahbcfg),
            (unsigned long) otg_reg(0x804), (unsigned long) otg_reg(0x808), (unsigned long) otg_reg(0xE00),
            (unsigned long) HP_ALIVE_SYS.usb_ctrl.val, (unsigned long) HP_ALIVE_SYS.usb_otghs_ctrl.val);
+}
+
+void usb_trace_endpoints(const char *what) {
+    // GHWCFG2 0x048 (NumDevEps bits 13:10), GHWCFG4 0x050 (DedFifoMode bit 25,
+    // NumInEps bits 29:26): what the core says it has. Then, for IN endpoints
+    // 1-8, DIEPCTLn (0x900 + 0x20 n; USBActEP bit 15, TxFNum bits 25:22) and
+    // DIEPTXFn (0x104 + 4 (n - 1); 0x120 is past the S31's last one).
+    printf("[%lu] [USBRC] %s: GHWCFG1 %08lX GHWCFG2 %08lX GHWCFG3 %08lX GHWCFG4 %08lX DIEPTXF0 %08lX GRXFSIZ %08lX\n",
+           (unsigned long) now_ms(), what, (unsigned long) otg_reg(0x044), (unsigned long) otg_reg(0x048),
+           (unsigned long) otg_reg(0x04C), (unsigned long) otg_reg(0x050), (unsigned long) otg_reg(0x028),
+           (unsigned long) otg_reg(0x024));
+    for (uint32_t n = 1; n <= 8; ++n) {
+        printf("[USBRC]   IN EP%lu: DIEPCTL %08lX DIEPTXF %08lX\n", (unsigned long) n,
+               (unsigned long) otg_reg(0x900 + 0x20 * n), (unsigned long) otg_reg(0x104 + 4 * (n - 1)));
+    }
 }
 #endif
 

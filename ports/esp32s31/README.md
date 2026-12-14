@@ -242,17 +242,27 @@ Each of these silently does the wrong thing rather than failing loudly:
   here; `CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY` is what sets `BT_CTRL_BREDR_ENABLE`.
 - TinyUSB calls back into `main` for descriptors with nothing pointing that way
   in the dependency graph, so `main` needs `WHOLE_ARCHIVE`.
-- **`tud_connect()` after `tud_disconnect()` of an enumerated device left the
-  Alef off the bus.** Seen on v0.8.0-ots.2 with the config tool's Reconnect
-  USB, and with "Wake host on PS press" saved the config tool found nothing
-  even after a replug: such a board boots as the wake keyboard and switches to
-  the full device with the same pair when a controller connects. Which
-  controller or PHY state blocks the
-  attach was not measured. `port::usb_reattach()` (`port_esp32s31.cpp`)
-  replays the boot bring-up instead: PHY and controller reset,
-  `tusb_deinit()`, reset again, `tusb_init()`. Build with
-  `-DDS5_USB_RECONNECT_TRACE=ON` to log the controller registers through each
-  reconnect, the old `tud_connect()` first and the reattach if that fails.
+- **With "Wake host on PS press" saved, the Alef did not come back after a
+  Reconnect USB, nor after a replug once a controller connected** (v0.8.0-ots.2
+  and a build with the reattach below, 12-14). With Wake off, a build with the
+  reattach came back; v0.8.0-ots.2 itself has not been tried with Wake off, so
+  whether plain `tud_connect()` fails on this board is not known. Two things
+  that only Wake turns on were found by reading:
+  - The consumer-control interface used IN EP8. This core has TX FIFOs for IN
+    endpoints 1-7 only (`usb_dwc_struct.h`: `dieptxfi_regs[7]`), and TinyUSB
+    gives IN endpoint n FIFO n; on this port it is IN EP3 (`EP_CONSUMER_IN`).
+  - A controller button press asks for a remote wakeup. `tud_disconnect()`
+    leaves TinyUSB "connected" here (no VBUS sense), so the idle bus that
+    follows can raise a suspend, and the wakeup could then drive resume
+    signalling while the device is re-attaching. `wake.cpp` now asks for none
+    while a reconnect is under way, and forces one only on a suspended bus.
+
+  `-DDS5_USB_REATTACH=ON` makes the reconnect replay the boot bring-up
+  (`port::usb_reattach()`: PHY and controller reset, `tusb_deinit()`, reset
+  again, `tusb_init()`) instead of `tud_connect()`; off by default.
+  `-DDS5_USB_RECONNECT_TRACE=ON` logs the controller registers through each
+  reconnect, the core's endpoint and FIFO set-up, and the wake module, trying
+  `tud_connect()` first and the reattach if the device has not re-mounted.
 - **A DualSense that reconnects without rebooting keeps its own lightbar.** After
   a PS-hold that follows a fresh pairing, or when the dongle resets under a running
   controller, the controller keeps its blue connect pulse and flashing player LEDs

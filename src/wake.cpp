@@ -83,12 +83,30 @@ static void enter_state(wake_state_t s) {
 }
 
 static void request_host_wake(const char *reason) {
+    // No resume signalling while a deliberate USB reconnect is under way (the
+    // grace window wake_note_usb_reconnect() opens; tud_mount_cb() closes it).
+    // tud_disconnect() leaves TinyUSB "connected" on a board with no VBUS sense,
+    // so the idle bus after it can raise a suspend, and a controller button
+    // press would then drive a remote wakeup onto a device that is re-attaching.
+#if defined(PORT_PLATFORM_ESP32S31)
+    if (port::now_us() < reconnect_until_us) {
+        WAKE_DBG("%s: USB reconnect in progress -> no remote wakeup", reason);
+        return;
+    }
+#endif
+
     bool ok = tud_remote_wakeup();
 
     // Linux quirk: Sometimes Linux fails to set the REMOTE_WAKEUP feature
     // flag before the second suspend, causing TinyUSB to refuse to wake.
-    // If we are suspended but ok is false, we force the wake signal.
+    // If we are suspended but ok is false, we force the wake signal -- only
+    // on a bus that is suspended now: host_suspended is cleared only by a
+    // resume or a mount, so it can outlive the suspend it recorded.
+#if defined(PORT_PLATFORM_ESP32S31)
+    if (!ok && host_suspended && tud_suspended()) {
+#else
     if (!ok && host_suspended) {
+#endif
         WAKE_DBG("%s: tud_remote_wakeup()=0 but suspended. Forcing DCD wake.", reason);
         dcd_remote_wakeup(0);
         ok = true;
