@@ -36,6 +36,17 @@ idf_build_set_property(COMPILE_OPTIONS "-I${CMAKE_CURRENT_LIST_DIR}/../../src" A
 idf_build_set_property(COMPILE_OPTIONS "-DCFG_TUSB_MCU=OPT_MCU_ESP32S31" APPEND)
 idf_build_set_property(COMPILE_OPTIONS "-DCFG_TUSB_OS=OPT_OS_NONE" APPEND)
 
+# Every other macro src/tusb_config.h reads is global for the same reason.
+# ENABLE_WAKE_HID sets CFG_TUD_HID (2, not 1) and CFG_TUD_VENDOR (1, not 0);
+# ENABLE_SERIAL sets CFG_TUD_CDC. They were PRIVATE to main, so TinyUSB was
+# compiled with one HID instance while the descriptors carry two HID
+# interfaces with Wake on, and the keyboard interface gets no HID instance.
+# On v0.8.0 the same mistake left the keyboard with no driver and
+# SET_CONFIGURATION stalled (measured on its [SETUP] trace build, 2026-12-14).
+# Wake off has one HID interface, which is why that configuration mounted.
+idf_build_set_property(COMPILE_OPTIONS "-DENABLE_WAKE_HID" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "-DENABLE_SERIAL=0" APPEND)
+
 # Enumerate as a HIGH-speed device, matching the real DualSense. The S31's only
 # PHY is high-speed, so the PHY the core selects and the one the SoC bonds out
 # agree. bInterval is an exponent at high speed; ep_interval() in
