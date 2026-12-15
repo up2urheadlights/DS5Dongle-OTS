@@ -21,6 +21,7 @@
 #include "classic/sdp_client.h"
 #include "bluetooth_sdp.h"
 #include "config.h"
+#include "lightbar.h"
 #include "status_gpio.h"
 #include "fake_ds5.h"
 #include "wake.h"
@@ -63,8 +64,8 @@ static bd_addr_t current_device_addr;
 
 #if defined(PORT_ONDIE_BT_CONTROLLER)
 // Last colour the host asked for, so the pulse re-applies it instead of
-// overriding it. Defaults to the firmware colour for the case where the pulse
-// lands before the host has said anything.
+// overriding it. Set to the configured lightbar colour at the start of every
+// link, for the case where the pulse lands before the host has said anything.
 static uint8_t host_led_r = 0xff, host_led_g = 0xd7, host_led_b = 0x00;
 // Same for the player indicators. Steam sets them once, about two seconds after
 // connect -- while the controller still owns its LEDs -- and never again, so the
@@ -656,7 +657,7 @@ static void paint_host_lights() {
         .LedGreen = host_led_g,
         .LedBlue = host_led_b,
     };
-    if (host_player_set) {
+    if (host_player_set && !get_config().player_light_battery) {
         state.AllowPlayerIndicators = 1;
         state.PlayerLight1 = (host_player_bits >> 0) & 1;
         state.PlayerLight2 = (host_player_bits >> 1) & 1;
@@ -704,7 +705,7 @@ void bt_task() {
                 .LedGreen = host_led_g,
                 .LedBlue = host_led_b,
             };
-            if (host_player_set) {
+            if (host_player_set && !get_config().player_light_battery) {
                 state.AllowPlayerIndicators = 1;
                 state.PlayerLight1 = (host_player_bits >> 0) & 1;
                 state.PlayerLight2 = (host_player_bits >> 1) & 1;
@@ -727,7 +728,8 @@ void bt_task() {
             port::led_set_on_color(host_led_r, host_led_g, host_led_b);
             printf("[%lu] [LED] lightbar handed over: %02X%02X%02X, player %s\n",
                    (unsigned long) port::now_ms(), host_led_r, host_led_g, host_led_b,
-                   host_player_set ? "re-applied" : "not set by host");
+                   get_config().player_light_battery ? "left to the battery level"
+                   : host_player_set ? "re-applied" : "not set by host");
             release_lights_stage = 0;
         }
         if (release_lights_at_ms == 0 && release_lights_stage != 0) release_lights_at_ms = 1;
@@ -1379,18 +1381,14 @@ static void PORT_FAST_FUNC(l2cap_packet_handler)(uint8_t packet_type, uint16_t c
                     // bt_task() instead (see kHandoverFallbackMs).
                     SetStateData state = {
                         .AllowAudioControl = 1,
-                        .AllowLedColor = 1,
                         .MicSelect = get_config().mic_select,
                         .NoiseCancelEnable = 1,
                         .AllowLightBrightnessChange = 1,
                         .AllowColorLightFadeAnimation = 1,
                         .LightFadeAnimation = LightFadeAnimation::FadeOut,
                         .LightBrightness = LightBrightness::Bright,
-                        // RGB LED: R, G, B (Nijika Color!)✨
-                        .LedRed = 0xff,
-                        .LedGreen = 0xd7,
-                        .LedBlue = 0x00,
                     };
+                    apply_lightbar_color(state, get_config().lightbar);
                     update_state(state);
 #if defined(DS5_FEATURE_TRACE)
                     feature_trace_state_sent();
@@ -1409,6 +1407,16 @@ static void PORT_FAST_FUNC(l2cap_packet_handler)(uint8_t packet_type, uint16_t c
                             .NoiseCancelEnable = 1,
                         };
                         update_state(audio);
+                    }
+
+                    // Start every link from the configured lightbar colour, as the
+                    // RP2350 does with the 0x32 state above; the host's own colour
+                    // replaces it when the host sends one (bt_note_host_led).
+                    {
+                        const auto &lightbar = get_config().lightbar;
+                        host_led_r = lightbar.red;
+                        host_led_g = lightbar.green;
+                        host_led_b = lightbar.blue;
                     }
 
                     // Lightbar handover (see kHandoverFallbackMs). Starts on the first
@@ -1518,8 +1526,8 @@ static bool control_send_wait(const uint8_t *data, uint16_t len, uint16_t timeou
     return false;
 }
 
-void PORT_FAST_FUNC(bt_write)(const uint8_t *data, const uint16_t len) {
-    if (hid_interrupt_cid == 0) return;
+bool PORT_FAST_FUNC(bt_write)(const uint8_t *data, const uint16_t len) {
+    if (hid_interrupt_cid == 0) return false;
     static send_element packet{};
     packet.len = len + 1;
     packet.data[0] = 0xA2;
@@ -1528,11 +1536,12 @@ void PORT_FAST_FUNC(bt_write)(const uint8_t *data, const uint16_t len) {
 
     if (!send_fifo.try_add(&packet)) {
         printf("[L2CAP bt_write] Error: Failed to add packet to send FIFO\n");
-        return;
+        return false;
     }
     if (send_fifo.level() == 1) {
         l2cap_request_can_send_now_event(hid_interrupt_cid);
     }
+    return true;
 }
 
 vector<uint8_t> get_feature_data(uint8_t reportId, uint16_t len) {
@@ -1646,7 +1655,7 @@ void init_feature() {
     get_feature_data(0x05, 41);
 }
 
-void update_state(const SetStateData &state) {
+bool update_state(const SetStateData &state) {
     uint8_t pkt[142]{};
     pkt[0] = 0x32;
 #if defined(PORT_ONDIE_BT_CONTROLLER)
@@ -1661,5 +1670,5 @@ void update_state(const SetStateData &state) {
     pkt[2] = 0x90;
     pkt[3] = 0x3f;
     memcpy(pkt + 4, &state, sizeof(SetStateData));
-    bt_write(pkt, sizeof(pkt));
+    return bt_write(pkt, sizeof(pkt));
 }

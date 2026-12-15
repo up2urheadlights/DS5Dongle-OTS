@@ -73,9 +73,18 @@ uint16_t pico_cmd_get(uint8_t report_id, uint8_t *buffer, uint16_t reqlen) {
     }
     if (report_id == 0xfa) {
         printf("[HID] Receive 0xfa getting button remaps\n");
-        const auto len = std::min(static_cast<size_t>(BUTTON_REMAP_COUNT),
-                                  static_cast<size_t>(reqlen));
-        memcpy(buffer, get_button().button_remap, len);
+        uint8_t report[REMAP_REPORT_SIZE];
+        const auto &button = get_button();
+        memcpy(report, button.button_remap, BUTTON_REMAP_COUNT);
+        memcpy(report + BUTTON_REMAP_COUNT, button.touchpad_remap, TOUCHPAD_REMAP_COUNT);
+        report[TOUCHPAD_REMAP_REPORT_SIZE - 1] = TOUCHPAD_REMAP_MARKER;
+        const size_t stick_offset = TOUCHPAD_REMAP_REPORT_SIZE;
+        memcpy(report + stick_offset, button.stick_remap, STICK_REMAP_COUNT);
+        memcpy(report + stick_offset + STICK_REMAP_COUNT, button.stick_threshold, STICK_REMAP_COUNT);
+        report[stick_offset + 2 * STICK_REMAP_COUNT] = button.stick_hold_mask;
+        report[REMAP_REPORT_SIZE - 1] = STICK_REMAP_MARKER;
+        const auto len = std::min(sizeof(report), static_cast<size_t>(reqlen));
+        memcpy(buffer, report, len);
         return len;
     }
     if (report_id == 0xfb) {

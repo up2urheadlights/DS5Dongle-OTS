@@ -29,7 +29,7 @@ void bt_set_scan_idle();
 void bt_set_scan_active();
 // Periodic hook; call from the main loop alongside the other *_task()s.
 void bt_task();
-void bt_write(const uint8_t *data, uint16_t len);
+bool bt_write(const uint8_t *data, uint16_t len);
 void bt_get_signal_strength(int8_t *rssi);
 std::vector<uint8_t> get_feature_data(uint8_t reportId, uint16_t len);
 
@@ -54,6 +54,6 @@ void bt_inquiring_led();
 void bt_bootsel_click_action();
 void bt_bootsel_hold_action();
 void bt_blacklist_persist_if_dirty();
-void update_state(const SetStateData& state);
+bool update_state(const SetStateData& state);
 
 #endif //DS5_BRIDGE_BT_H

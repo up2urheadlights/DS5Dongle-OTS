@@ -266,7 +266,7 @@ FIELDS = [
     ("speaker_gain",       "u8",    lambda v: 0 <= v <= 7,       "[0, 7]"),
     ("inactive_time",      "u8",    lambda v: 0 <= v <= 60,      "[0, 60] minutes (0 disable)"),
     ("disable_pico_led",   "u8",    lambda v: v in (0, 1),       "0/1"),
-    ("polling_rate_mode",  "u8",    lambda v: v in (0, 1, 2),    "0:250Hz 1:500Hz 2:real-time"),
+    ("polling_rate_mode",  "u8",    lambda v: v in (0, 1, 2, 3), "0:250Hz 1:500Hz 2:1000Hz 3:real-time"),
     ("audio_buffer_length","u8",    lambda v: 16 <= v <= 128,    "[16, 128]"),
     ("controller_mode",    "u8",    lambda v: v in (0, 1, 2),    "0:DS5 1:DSE 2:Auto"),
     ("enable_usb_sn",      "u8",    lambda v: v in (0, 1),       "0/1 (USB serial number)"),
@@ -287,10 +287,25 @@ FIELDS = [
     ("touchpad_mouse_scroll_invert","u8", lambda v: v in (0, 1), "0:natural scrolling 1:traditional"),
     ("touchpad_mouse_tap_disable","u8", lambda v: v in (0, 1),   "0:tap to click 1:click only"),
     ("touchpad_mouse_accel","u8",   lambda v: 0 <= v <= 10,      "[0, 10] pointer acceleration, 0 off, 3 default"),
+    ("lightbar_red",       "u8",    lambda v: 0 <= v <= 255,     "[0, 255] light bar red"),
+    ("lightbar_green",     "u8",    lambda v: 0 <= v <= 255,     "[0, 255] light bar green"),
+    ("lightbar_blue",      "u8",    lambda v: 0 <= v <= 255,     "[0, 255] light bar blue"),
+    ("reset_light_on_exit","u8",    lambda v: v in (0, 1),       "0/1 (restore light bar color on ResetLight)"),
+    ("lock_light",         "u8",    lambda v: v in (0, 1),       "0/1 (ignore host light bar color changes)"),
+    ("player_light_battery","u8",   lambda v: v in (0, 1),       "0:game controls player lights 1:show battery level"),
+    ("touchpad_mouse_toggle_button","u8",
+     lambda v: 0 <= v < BUTTON_COUNT and v != BUTTON_NAME_TO_ID["pad"],
+     "ButtonId held with touchpad click to toggle mouse (20=PS/Home default, 27=Disable; 21=Pad disallowed)"),
 ]
 FIELD_NAMES = [f[0] for f in FIELDS]
 # Little-endian, no padding -- matches __attribute__((packed)) Config_body.
-STRUCT_FMT = "<" + "".join(KIND_TO_CODE[f[1]] for f in FIELDS)
+PRESENCE_DEFAULTS = {
+    "lock_light": dict(lightbar_red=255, lightbar_green=215, lightbar_blue=0, reset_light_on_exit=0, lock_light=0),
+    "player_light_battery": dict(player_light_battery=0),
+    "touchpad_mouse_toggle_button": dict(touchpad_mouse_toggle_button=BUTTON_NAME_TO_ID["home"]),
+}
+STRUCT_FMT = "<" + "".join(KIND_TO_CODE[kind] + ("B" if name in PRESENCE_DEFAULTS else "")
+                          for name, kind, *_ in FIELDS)
 BODY_SIZE = struct.calcsize(STRUCT_FMT)
 if BODY_SIZE > SET_DATA_LEN - 1:
     raise RuntimeError(
@@ -304,6 +319,8 @@ def unpack_config(body):
     cfg = {}
     for name, kind, _validator, _helptext in FIELDS:
         cfg[name] = next(unpacked)
+        if name in PRESENCE_DEFAULTS and next(unpacked) != 1:
+            cfg.update(PRESENCE_DEFAULTS[name])
     return cfg
 
 
@@ -314,6 +331,8 @@ def pack_config(cfg):
         if not validator(value):
             raise ValueError(f"Invalid value for {name}: {value!r}")
         values.append(value)
+        if name in PRESENCE_DEFAULTS:
+            values.append(1)
     return struct.pack(STRUCT_FMT, *values)
 
 
@@ -463,6 +482,8 @@ def save_button_sector(dev, save):
 def fmt_value(name, value):
     if name == "haptics_gain":
         return f"{value:.3f}"
+    if name == "touchpad_mouse_toggle_button":
+        return f"{value} ({button_name(value)})"
     return str(value)
 
 
@@ -486,7 +507,14 @@ def parse_assignment(token):
     try:
         value = float(raw) if kind == "float" else int(raw, 0)
     except ValueError:
-        sys.exit(f"Bad value '{raw}' for {name}.")
+        if name == "touchpad_mouse_toggle_button":
+            key = normalize_button_name(raw)
+            if key in BUTTON_NAME_TO_ID:
+                value = BUTTON_NAME_TO_ID[key]
+            else:
+                sys.exit(f"Bad value '{raw}' for {name}.")
+        else:
+            sys.exit(f"Bad value '{raw}' for {name}.")
     if not validator(value):
         helptext = dict((f[0], f[3]) for f in FIELDS)[name]
         sys.exit(f"Value {raw} out of range for {name} (expected {helptext}).")

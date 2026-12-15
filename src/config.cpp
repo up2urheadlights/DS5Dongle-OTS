@@ -10,12 +10,16 @@
 #include "bt.h"
 #include "button_shortcut.h"
 #include "button_utils.h"
+#include "lightbar.h"
 #include "status_gpio.h"
 #include "utils.h"
 #include "port/port.h"
 
 constexpr uint32_t CONFIG_MAGIC = 0x66ccff00;
 constexpr uint16_t CONFIG_VERSION = 5; // 如果想要强制重置配置，再更新 CONFIG_VERSION。
+constexpr size_t LIGHTBAR_END = offsetof(Config_body, lightbar) + sizeof(LightbarConfig);
+constexpr size_t PLAYER_LIGHT_END = offsetof(Config_body, player_light_battery_present) + 1;
+constexpr size_t TOUCHPAD_MOUSE_TOGGLE_END = offsetof(Config_body, touchpad_mouse_toggle_button_present) + 1;
 static ConfigStorage storage{};
 static Config &config = storage.config;
 bool is_dse = false;
@@ -57,6 +61,15 @@ void config_valid() {
             config.magic = CONFIG_MAGIC;
             printf("[Config] Config Magic Header is invalid\n");
         }
+    }
+    if (config.size < LIGHTBAR_END) {
+        config.body.lightbar = DEFAULT_LIGHTBAR;
+    }
+    if (config.size < PLAYER_LIGHT_END) {
+        config.body.player_light_battery_present = 0;
+    }
+    if (config.size < TOUCHPAD_MOUSE_TOGGLE_END) {
+        config.body.touchpad_mouse_toggle_button_present = 0;
     }
     if (config.size != sizeof(Config_body)) {
         config.size = sizeof(Config_body);
@@ -178,6 +191,22 @@ void config_valid() {
         body->touchpad_mouse_accel = TOUCHPAD_MOUSE_ACCEL_DEFAULT;
         printf("[Config] touchpad_mouse_accel is invalid\n");
     }
+    auto &lightbar = body->lightbar;
+    if (lightbar.present != 1) {
+        lightbar = DEFAULT_LIGHTBAR;
+    }
+    lightbar.reset_on_exit = lightbar.reset_on_exit == 1;
+    lightbar.locked = lightbar.locked == 1;
+    body->player_light_battery = body->player_light_battery_present == 1 && body->player_light_battery == 1;
+    body->player_light_battery_present = 1;
+    if (body->touchpad_mouse_toggle_button_present != 1 ||
+        !touchpad_mouse_toggle_button_valid(body->touchpad_mouse_toggle_button)) {
+        if (body->touchpad_mouse_toggle_button_present == 1) {
+            printf("[Config] touchpad_mouse_toggle_button is invalid\n");
+        }
+        body->touchpad_mouse_toggle_button = TOUCHPAD_MOUSE_TOGGLE_BUTTON_DEFAULT;
+    }
+    body->touchpad_mouse_toggle_button_present = 1;
     button_remap_valid();
     shortcut_valid();
 }
@@ -187,6 +216,28 @@ void button_remap_valid() {
         if (storage.button.button_remap[i] > Disable) {
             printf("[Config] Button remap value is invalid %u\n", storage.button.button_remap[i]);
             storage.button.button_remap[i] = i;
+        }
+    }
+    for (auto &target : storage.button.touchpad_remap) {
+        if (target > Disable) {
+            target = Disable;
+        }
+    }
+    if (storage.button.stick_remap_present != STICK_REMAP_MARKER) {
+        memset(storage.button.stick_remap, Disable, sizeof(storage.button.stick_remap));
+        memset(storage.button.stick_threshold, STICK_REMAP_THRESHOLD_DEFAULT,
+               sizeof(storage.button.stick_threshold));
+        storage.button.stick_hold_mask = 0;
+        storage.button.stick_remap_present = STICK_REMAP_MARKER;
+    } else {
+        for (uint8_t i = 0; i < STICK_REMAP_COUNT; ++i) {
+            if (storage.button.stick_remap[i] > Disable) {
+                storage.button.stick_remap[i] = Disable;
+            }
+            if (storage.button.stick_threshold[i] < STICK_REMAP_THRESHOLD_MIN ||
+                storage.button.stick_threshold[i] > STICK_REMAP_THRESHOLD_MAX) {
+                storage.button.stick_threshold[i] = STICK_REMAP_THRESHOLD_DEFAULT;
+            }
         }
     }
 }
@@ -254,7 +305,20 @@ Button& get_button() {
 void set_button_remap(const uint8_t *new_remap, const uint16_t len) {
     const auto copy_len = len < BUTTON_REMAP_COUNT ? len : BUTTON_REMAP_COUNT;
     memcpy(storage.button.button_remap, new_remap, copy_len);
+    if (len >= TOUCHPAD_REMAP_REPORT_SIZE &&
+        new_remap[TOUCHPAD_REMAP_REPORT_SIZE - 1] == TOUCHPAD_REMAP_MARKER) {
+        memcpy(storage.button.touchpad_remap, new_remap + BUTTON_REMAP_COUNT, TOUCHPAD_REMAP_COUNT);
+    }
+    if (len >= REMAP_REPORT_SIZE &&
+        new_remap[REMAP_REPORT_SIZE - 1] == STICK_REMAP_MARKER) {
+        const size_t stick_offset = TOUCHPAD_REMAP_REPORT_SIZE;
+        memcpy(storage.button.stick_remap, new_remap + stick_offset, STICK_REMAP_COUNT);
+        memcpy(storage.button.stick_threshold, new_remap + stick_offset + STICK_REMAP_COUNT, STICK_REMAP_COUNT);
+        storage.button.stick_hold_mask = new_remap[stick_offset + 2 * STICK_REMAP_COUNT];
+        storage.button.stick_remap_present = STICK_REMAP_MARKER;
+    }
     button_remap_valid();
+    button_remap_reset();
 }
 
 void set_shortcut(const uint8_t *new_shortcuts, const uint16_t len) {
@@ -269,12 +333,22 @@ void set_config(const uint8_t *new_config, const uint16_t len) {
     const bool controller_connected = bt_is_connected();
     gpio_on_disconnect();
 
-    const uint8_t prev_sleep_on_dock = config.body.sleep_on_dock;
+    const auto previous = config.body.lightbar;
+    const auto previous_player_light = config.body.player_light_battery;
+    const auto previous_touchpad_toggle = config.body.touchpad_mouse_toggle_button;
     const auto copy_len = len < sizeof(Config_body) ? len : sizeof(Config_body);
     memcpy(&config.body, new_config, copy_len);
-    // If set from legacy tool/web UI (which only sends 24 bytes), preserve sleep_on_dock
-    if (len <= 24) {
-        config.body.sleep_on_dock = prev_sleep_on_dock;
+    // Older clients pad HID reports with zeros; only an explicit marker can request black.
+    if (copy_len < LIGHTBAR_END || config.body.lightbar.present != 1) {
+        config.body.lightbar = previous;
+    }
+    if (copy_len < PLAYER_LIGHT_END || config.body.player_light_battery_present != 1) {
+        config.body.player_light_battery = previous_player_light;
+        config.body.player_light_battery_present = 1;
+    }
+    if (copy_len < TOUCHPAD_MOUSE_TOGGLE_END || config.body.touchpad_mouse_toggle_button_present != 1) {
+        config.body.touchpad_mouse_toggle_button = previous_touchpad_toggle;
+        config.body.touchpad_mouse_toggle_button_present = 1;
     }
     config_valid();
 
@@ -286,6 +360,14 @@ void set_config(const uint8_t *new_config, const uint16_t len) {
 
     port::led_set(!config.body.disable_pico_led);
     SetStateData state{};
+    const auto &lightbar = config.body.lightbar;
+    if (previous.red != lightbar.red || previous.green != lightbar.green ||
+        previous.blue != lightbar.blue || (!previous.locked && lightbar.locked)) {
+        apply_lightbar_color(state, lightbar);
+        // The on-die-controller boards (ESP32-S31, BL616) repaint the lightbar
+        // from the last colour they were given at the handover; a no-op on RP2350.
+        bt_note_host_led(lightbar.red, lightbar.green, lightbar.blue);
+    }
     if (config.body.trigger_reduce > 0) {
         state.AllowMotorPowerLevel = 1;
         state.TriggerMotorPowerReduction = config.body.trigger_reduce;

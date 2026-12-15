@@ -252,9 +252,43 @@ static void PORT_FAST_FUNC(audio_send_haptics_only)(const uint8_t *haptics, cons
     bt_write(pkt, sizeof(pkt));
 }
 
+// Silence gates. A game holds its audio stream open the whole time it runs, and
+// while the host plays into it the controller would get an audio report every
+// ~21 ms whether or not there is anything in it. Each one takes the radio link
+// away from the controller's input reports.
+//  - Nothing on any channel for AUDIO_HANGOVER_US: no reports at all.
+//  - Nothing on the speaker channels for SPEAKER_HANGOVER_US: the 142-byte
+//    haptics-only report instead of the 547-byte one carrying Opus silence.
+//    The hangover is longer so pauses in a sound don't switch the report type
+//    back and forth.
+// Both end with the first sample that isn't silent (audio_loop).
+#define AUDIO_HANGOVER_US 300000
+#define SPEAKER_HANGOVER_US 2000000
+#define SILENCE_LEVEL 2
+static uint64_t audio_active_until_us = 0;
+static uint64_t speaker_active_until_us = 0;
+static inline bool speaker_wanted(const Config_body &cfg) {
+    return cfg.speaker_select != 3 && port::now_us() <= speaker_active_until_us;
+}
+
 void PORT_FAST_FUNC(audio_bt_task)() {
     const Config_body &cfg = get_config();
-    const bool speaker_enabled = cfg.speaker_select != 3;
+    if (port::now_us() > audio_active_until_us) {
+        while (haptics_fifo.try_remove(NULL)) {
+        }
+#if !DISABLE_SPEAKER_PROC
+        while (audio_spk_fifo.try_remove(NULL)) {
+        }
+#endif
+        return;
+    }
+    const bool speaker_enabled = speaker_wanted(cfg);
+#if !DISABLE_SPEAKER_PROC
+    if (!speaker_enabled) {
+        while (audio_spk_fifo.try_remove(NULL)) {
+        }
+    }
+#endif
     // packet_mode: 0 = 双包（0x39，一包两帧），1 = 单包（0x36，一包一帧）。
     // 扬声器禁用时同样遵守单双包模式，只是报文换成 0x32 纯 haptics 报文。
     const uint8_t frames = cfg.packet_mode == 1 ? 1 : 2;
@@ -320,7 +354,6 @@ void PORT_FAST_FUNC(audio_loop)() {
 
     const Config_body &cfg = get_config();
     const bool mic_enabled = mic_active && cfg.mic_select != 3;
-    const bool speaker_enabled = cfg.speaker_select != 3;
 
     // Mic: one 1 ms slice per millisecond of the dongle clock, which the
     // controller's mic follows. Refilling the IN FIFO whenever it has room
@@ -386,6 +419,20 @@ void PORT_FAST_FUNC(audio_loop)() {
     if (frames == 0) {
         return;
     }
+    for (int i = 0; i < frames; i++) {
+        const int16_t *s = raw + i * INPUT_CHANNELS;
+        const bool spk = s[0] > SILENCE_LEVEL || s[0] < -SILENCE_LEVEL || s[1] > SILENCE_LEVEL || s[1] < -SILENCE_LEVEL;
+        const bool hap = s[2] > SILENCE_LEVEL || s[2] < -SILENCE_LEVEL || s[3] > SILENCE_LEVEL || s[3] < -SILENCE_LEVEL;
+        if (spk || hap) {
+            const uint64_t now = port::now_us();
+            audio_active_until_us = now + AUDIO_HANGOVER_US;
+            if (spk) {
+                speaker_active_until_us = now + SPEAKER_HANGOVER_US;
+                break;
+            }
+        }
+    }
+    const bool speaker_enabled = speaker_wanted(cfg);
 
     static float audio_buf[512 * 2];
     static uint audio_buf_pos = 0;

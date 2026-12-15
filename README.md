@@ -136,6 +136,11 @@ the dongle.
 
 ### [zurce/DS5Dongle-OLED](https://github.com/zurce/DS5Dongle-OLED)
 
+### DS5Dongle-OTS [up2urheadlights/DS5Dongle-OTS](https://github.com/up2urheadlights/DS5Dongle-OTS)
+
+> Ports DS5Dongle to boards that are not RP2350-based: the Maple ESP32S31 Alef and the Haute42 Adapter 4DS (BL616),
+> with a Windows flasher for each board.
+
 ## Notes
 
 The Pico device will only be visible to the system after the controller is connected
@@ -158,6 +163,16 @@ warning is treated as critical and overrides the LED-off preference; the LED ret
 the battery recovers or the controller starts charging.
 
 To opt out at build time, configure with `-DENABLE_BATT_LED=OFF`. Default is ON.
+
+### Battery level on the controller's player lights
+
+Run `python tools/config_tool.py set player_light_battery=1` to enable the display and save it to flash.
+The white lights below the touchpad show one light per 20% of charge, rounded up, with at least one
+light on even at 0%. The patterns are symmetric to support controllers with mirrored LEDs.
+The display tracks charge while plugged in and lights all five LEDs when full.
+
+This overrides game player numbers without changing the RGB light bar or the Pico's low-battery warning.
+Set `player_light_battery=0` (default) to return control to the game.
 
 ### Pico W Version
 
@@ -314,6 +329,19 @@ Limitations:
 - Two DPad directions cannot form a chord because the controller reports only one DPad direction at a time; the tool rejects such pairs.
 - Due to a Windows limitation, volume actions adjust the DualSense audio endpoint only; they cannot adjust the currently selected default audio device.
 
+## Touchpad zone mapping
+
+In **Remap → Touchpad zones**, select Touch or Click, choose a corner, assign an output button
+and save to flash. All eight assignments are empty by default.
+
+- **Touch** holds the assigned button while a finger is in the zone. Sliding across the center lines
+  changes zones, and lifting releases the button. Both fingers are tracked.
+- **Click** means physically pressing the pad, not tapping it. While held, a mapped zone click
+  replaces that zone's touch and the whole-pad click. If no zone click matches, the whole-pad mapping
+  still applies. The game still receives the touch coordinates.
+- Mouse-only mode suppresses zone mappings while the mouse is active. Press PS + touchpad click
+  to temporarily turn the mouse off.
+
 ## Touchpad as mouse (optional)
 
 The DualSense touchpad can drive the host's cursor, for navigating the desktop without a mouse.
@@ -324,7 +352,7 @@ The DualSense touchpad can drive the host's cursor, for navigating the desktop w
 | Two fingers move | Scrolls vertically and horizontally (natural direction) |
 | Touchpad click | Left click; with two fingers down, right click. Hold the click and move to drag |
 | Quick tap | Left click; a two-finger tap is a right click (can be turned off) |
-| **PS + touchpad click** | Turns the mouse off or back on (it starts on) |
+| **PS + touchpad click** | Turns the mouse off or back on (it starts on; modifier button is configurable) |
 
 Enable it and reconnect USB so the mouse is enumerated:
 
@@ -341,12 +369,13 @@ python tools/config_tool.py set touchpad_mouse_speed=10   # 1-20, default 10
 | `touchpad_mouse_scroll_invert` | `0` natural scrolling (default), `1` traditional |
 | `touchpad_mouse_tap_disable` | `0` tap to click (default), `1` click only |
 | `touchpad_mouse_accel` | `0`-`10` pointer acceleration: fast swipes move further. `0` off, `3` default |
+| `touchpad_mouse_toggle_button` | Button held with touchpad click to toggle mouse (`20`/`PS` default, `27`/`Disable` turns off shortcut, `21`/`Pad` disallowed) |
 
 - `touchpad_mouse=1` keeps sending the touchpad to games as well, so Steam Input or a game may also react to it.
 - `touchpad_mouse=2` hides the touchpad (touches and click) from the gamepad while the mouse is on. Turn the
-  mouse off with PS + touchpad click to give the touchpad back to games.
-- The PS + touchpad click chord itself never reaches the game as a touchpad click, but the PS press does, so it may
-  open the Steam overlay or Game Bar.
+  mouse off with `<toggle button> + touchpad click` (default: PS + touchpad click) to give the touchpad back to games.
+- The toggle chord itself never reaches the game as a touchpad click, but the modifier button press still does; change
+  `touchpad_mouse_toggle_button` if the default PS press opens the Steam overlay or Game Bar.
 
 The mouse is a collection on the existing Consumer Control HID interface; enabling it exposes that interface (and the
 keyboard one) like `enable_keyboard`. With `touchpad_mouse=0` (the default) the USB descriptors are unchanged.
