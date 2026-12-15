@@ -69,15 +69,14 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     # lights -- it ignores full output reports over Bluetooth until it has.
     # DS5_FEATURE_TRACE=1
     ENABLE_BATT_LED=1
-    ENABLE_SERIAL=0
     ENABLE_DEBUG=0
     ENABLE_VERBOSE=0
-    ENABLE_WAKE_HID
     DISABLE_SPEAKER_PROC=0
     WDL_RESAMPLE_TYPE=float
     DS5_FIRMWARE_VERSION="${VERSION}"
-    # CFG_TUSB_MCU / CFG_TUSB_OS are set globally in ../CMakeLists.txt so the
-    # application and the TinyUSB library cannot disagree about them.
+    # CFG_TUSB_MCU / CFG_TUSB_OS, ENABLE_WAKE_HID and ENABLE_SERIAL are set
+    # globally in ../CMakeLists.txt: tusb_config.h reads them, so a definition
+    # here would reach the firmware's sources and not the TinyUSB library.
 )
 
 # Per-second mic isochronous-IN counters from the patched dwc2 driver (sent,
